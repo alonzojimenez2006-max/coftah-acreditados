@@ -1,0 +1,144 @@
+/* ============================================================================
+   COFTAH ACREDITADOS - HOJA DE ESTILOS CORPORATIVA (coftah-styles.css)
+   Paleta extraída del logo oficial: Blanco, Azul Marino, Azul Cobalto y Dorado.
+   ============================================================================ */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
+
+:root {
+  --coftah-navy: #062444;
+  --coftah-blue: #0068A5;
+  --coftah-light: #EBF4FA;
+  --coftah-gold: #F7B500;
+  --coftah-gold-hover: #DF9F00;
+  --coftah-gold-light: #FFF8E1;
+  --coftah-bg: #F4F7FB;
+}
+
+/* Base global */
+html {
+  scroll-behavior: smooth;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--coftah-bg);
+  color: var(--coftah-navy);
+}
+
+/* Degradado institucional principal (cabeceras y tarjetas destacadas) */
+.coftah-gradient {
+  background: linear-gradient(135deg, var(--coftah-navy) 0%, var(--coftah-blue) 100%);
+}
+
+/* Barra dorada de acento corporativo */
+.gold-accent-bar {
+  background: linear-gradient(90deg, #F7B500 0%, #FFD54F 50%, #F7B500 100%);
+}
+
+/* Pestaña activa (conservada por compatibilidad con componentes internos) */
+.tab-active {
+  background-color: var(--coftah-navy);
+  color: #FFFFFF;
+  border-bottom: 4px solid var(--coftah-gold);
+}
+
+/* Sombra corporativa de tarjetas */
+.card-shadow {
+  box-shadow:
+    0 10px 25px -5px rgba(6, 36, 68, 0.08),
+    0 8px 10px -6px rgba(6, 36, 68, 0.04);
+}
+
+/* Animación suave de entrada para tarjetas y pantallas de estado */
+#expediente-card,
+#expediente-error,
+#global-lock-screen > div,
+#dev-controls-panel {
+  animation: coftahFadeIn 0.25s ease-out;
+}
+
+@keyframes coftahFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Estilizado limpio para los lienzos de vista previa (Certificado y Credencial) */
+#certificate-preview-canvas,
+#credential-preview-canvas {
+  image-rendering: -webkit-optimize-contrast;
+  image-rendering: crisp-edges;
+}
+
+/* Barra de desplazamiento discreta para el recuadro de Excel y tablas anchas */
+#excel-paste-area::-webkit-scrollbar,
+.overflow-x-auto::-webkit-scrollbar {
+  height: 8px;
+  width: 8px;
+}
+
+#excel-paste-area::-webkit-scrollbar-track {
+  background: #0F172A;
+  border-radius: 0 12px 12px 0;
+}
+
+#excel-paste-area::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 999px;
+}
+
+#excel-paste-area::-webkit-scrollbar-thumb:hover {
+  background: var(--coftah-gold);
+}
+
+.overflow-x-auto::-webkit-scrollbar-track {
+  background: #E2E8F0;
+  border-radius: 999px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-thumb {
+  background: #94A3B8;
+  border-radius: 999px;
+}
+
+.overflow-x-auto::-webkit-scrollbar-thumb:hover {
+  background: var(--coftah-blue);
+}
+
+/* Estabilidad visual del logo */
+.coftah-logo-src {
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* Modo impresión limpio (útil cuando una empresa imprime el expediente desde expediente.html) */
+@media print {
+  header a,
+  footer,
+  #global-lock-screen,
+  #expediente-loading {
+    display: none !important;
+  }
+
+  body {
+    background-color: #FFFFFF !important;
+  }
+
+  .card-shadow {
+    box-shadow: none !important;
+  }
+
+  .coftah-gradient,
+  .gold-accent-bar {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

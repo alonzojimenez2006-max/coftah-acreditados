@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COFTAH ACREDITADOS | Expediente Oficial Verificado</title>
+  <link rel="icon" type="image/png" href="logo-coftah.png" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Estilos Corporativos Compartidos -->
+  <link rel="stylesheet" href="coftah-styles.css" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            coftah: {
+              navy: '#062444',
+              blue: '#0068A5',
+              light: '#EBF4FA',
+              gold: '#F7B500',
+              goldhover: '#DF9F00',
+              goldlight: '#FFF8E1'
+            }
+          }
+        }
+      }
+    }
+  </script>
+</head>
+<body data-page="expediente" class="min-h-screen flex flex-col">
+
+  <!-- PANTALLA DE BLOQUEO GLOBAL (CONTROLADA REMOTAMENTE DESDE control-maestro.html) -->
+  <div id="global-lock-screen" class="hidden fixed inset-0 z-50 bg-coftah-navy/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+    <div class="bg-white max-w-lg w-full rounded-2xl p-8 shadow-2xl border-t-8 border-coftah-gold relative">
+      <img src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-24 h-24 mx-auto mb-4 object-contain" />
+      <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-red-100 text-red-700 font-bold text-xs uppercase tracking-wider mb-4">
+        <i data-lucide="power-off" class="w-4 h-4"></i> Sistema Fuera de Línea
+      </div>
+      <h1 id="lock-screen-title" class="text-2xl font-extrabold text-coftah-navy mb-3">
+        Plataforma Temporalmente Suspendida
+      </h1>
+      <p id="lock-screen-message" class="text-slate-600 text-sm leading-relaxed mb-6">
+        El portal de validación y emisión de credenciales de <strong>COFTAH ACREDITADOS</strong> se encuentra temporalmente deshabilitado por el administrador maestro del sistema.
+      </p>
+      <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 text-xs text-slate-500">
+        Código de Estado: <span id="lock-screen-code" class="font-mono font-bold text-coftah-navy">SYS_DEV_LOCK_503</span> &bull; Las consultas de QR y expedientes están pausadas.
+      </div>
+    </div>
+  </div>
+
+  <!-- ENCABEZADO CORPORATIVO LIMPIO (SIN ACCESOS INTERNOS) -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+    <div class="gold-accent-bar h-1.5 w-full"></div>
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col sm:flex-row items-center justify-between py-3 gap-3">
+        <!-- Logo y Nombre -->
+        <div class="flex items-center gap-3">
+          <img id="coftah-logo-img" src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-12 h-12 object-contain drop-shadow-sm" />
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-xl sm:text-2xl font-black tracking-tight text-coftah-navy">COFTAH</span>
+              <span class="text-xl sm:text-2xl font-extrabold tracking-tight text-coftah-blue">ACREDITADOS</span>
+              <span id="system-status-pill" class="ml-1 px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ONLINE
+              </span>
+            </div>
+            <p class="text-[11px] sm:text-xs text-slate-500 font-medium">Validación Oficial de Credenciales y Expediente Único</p>
+          </div>
+        </div>
+
+        <!-- Enlace discreto al Buscador Público -->
+        <a
+          href="index.html"
+          class="px-3.5 py-2 rounded-xl bg-coftah-light hover:bg-sky-100 border border-coftah-blue/20 text-xs font-bold text-coftah-navy transition inline-flex items-center gap-1.5"
+        >
+          <i data-lucide="search" class="w-3.5 h-3.5 text-coftah-blue"></i>
+          <span>Consultar otra cédula</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONTENIDO PRINCIPAL -->
+  <main id="app-wrapper" class="flex-grow max-w-5xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+
+    <!-- ESTADO DE CARGA (MIENTRAS CONSULTA A NEON VÍA /api/public) -->
+    <div id="expediente-loading" class="max-w-3xl mx-auto bg-white rounded-2xl card-shadow border border-slate-200 p-10 text-center space-y-4">
+      <div class="w-12 h-12 rounded-full border-4 border-coftah-light border-t-coftah-blue animate-spin mx-auto"></div>
+      <div>
+        <h2 class="text-base font-extrabold text-coftah-navy">Verificando autenticidad del expediente...</h2>
+        <p class="text-xs text-slate-500 mt-1">Consultando registro oficial en tiempo real de COFTAH ACREDITADOS.</p>
+      </div>
+    </div>
+
+    <!-- ESTADO DE ERROR / QR NO VÁLIDO O NO ENCONTRADO -->
+    <div id="expediente-error" class="hidden max-w-xl mx-auto bg-white rounded-2xl card-shadow border-2 border-red-200 overflow-hidden text-center">
+      <div class="bg-red-50 p-6 border-b border-red-100">
+        <div class="w-14 h-14 rounded-full bg-red-100 text-red-600 flex items-center justify-center mx-auto mb-3">
+          <i data-lucide="shield-x" class="w-8 h-8"></i>
+        </div>
+        <span class="inline-block px-3 py-1 rounded-full bg-red-100 text-red-700 font-extrabold text-[11px] uppercase tracking-wider mb-2">
+          Verificación Fallida
+        </span>
+        <h2 id="expediente-error-title" class="text-xl font-extrabold text-coftah-navy">
+          Expediente No Encontrado
+        </h2>
+      </div>
+      <div class="p-6 space-y-5">
+        <p id="expediente-error-msg" class="text-sm text-slate-600 leading-relaxed">
+          El código QR escaneado o el identificador consultado no corresponde a ningún participante activo en los registros oficiales de <strong>COFTAH ACREDITADOS</strong>.
+        </p>
+        <a
+          href="index.html"
+          class="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-coftah-navy hover:bg-coftah-blue text-white font-bold text-xs sm:text-sm transition shadow-sm"
+        >
+          <i data-lucide="arrow-left" class="w-4 h-4 text-coftah-gold"></i>
+          <span>Ir al Buscador por Cédula o Nombre</span>
+        </a>
+      </div>
+    </div>
+
+    <!-- TARJETA PRINCIPAL DEL EXPEDIENTE VERIFICADO -->
+    <section id="expediente-card" class="hidden max-w-3xl mx-auto bg-white rounded-2xl card-shadow overflow-hidden border border-slate-200">
+      <!-- Cabecera Azul Marino + Dorado -->
+      <div class="coftah-gradient p-6 sm:p-8 text-white relative overflow-hidden">
+        <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 relative z-10">
+          <div class="flex items-center gap-4">
+            <div class="bg-white p-2 rounded-xl shadow-md shrink-0">
+              <img src="logo-coftah.png" alt="COFTAH" class="coftah-logo-src w-14 h-14 object-contain" />
+            </div>
+            <div>
+              <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-coftah-gold text-coftah-navy font-extrabold text-xs uppercase tracking-wide mb-1">
+                <i data-lucide="badge-check" class="w-3.5 h-3.5"></i> Expediente Oficial Verificado
+              </div>
+              <h1 id="qr-person-name" class="text-xl sm:text-2xl font-extrabold tracking-tight">—</h1>
+              <p class="text-xs sm:text-sm text-sky-100 font-medium mt-0.5">
+                Documento de Identidad: <span id="qr-person-cedula" class="font-bold text-white">—</span> &bull;
+                Perfil: <span id="qr-person-role" class="font-bold text-coftah-gold">—</span>
+              </p>
+            </div>
+          </div>
+          <div class="bg-white/10 backdrop-blur-sm border border-white/20 rounded-xl p-3 text-center self-stretch sm:self-auto flex flex-col justify-center shrink-0">
+            <span class="text-[10px] uppercase tracking-widest text-sky-200 font-semibold">Código Único QR</span>
+            <span id="qr-person-hash" class="font-mono text-sm font-bold text-coftah-gold mt-0.5">—</span>
+          </div>
+        </div>
+        <div class="gold-accent-bar h-1 w-full absolute bottom-0 left-0"></div>
+      </div>
+
+      <!-- Resumen de Estadísticas del Participante -->
+      <div class="grid grid-cols-3 divide-x divide-slate-200 bg-slate-50 border-b border-slate-200 text-center py-3.5">
+        <div>
+          <span class="block text-[11px] sm:text-xs text-slate-500 font-medium">Total Formaciones</span>
+          <span id="qr-stat-total" class="text-lg font-extrabold text-coftah-navy">0</span>
+        </div>
+        <div>
+          <span class="block text-[11px] sm:text-xs text-slate-500 font-medium">Horas Acumuladas</span>
+          <span id="qr-stat-hours" class="text-lg font-extrabold text-coftah-blue">0 hrs</span>
+        </div>
+        <div>
+          <span class="block text-[11px] sm:text-xs text-slate-500 font-medium">Cursos Vigentes</span>
+          <span id="qr-stat-active" class="text-lg font-extrabold text-emerald-600">0</span>
+        </div>
+      </div>
+
+      <!-- Credencial Recién Escaneada (Destacada en Dorado) -->
+      <div id="qr-highlighted-container" class="p-6 pb-2">
+        <div class="bg-coftah-goldlight border-2 border-coftah-gold rounded-xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div class="flex items-start gap-3">
+            <div class="p-2 bg-coftah-gold text-coftah-navy rounded-lg mt-0.5 shrink-0">
+              <i data-lucide="award" class="w-5 h-5"></i>
+            </div>
+            <div>
+              <span id="qr-highlighted-label" class="text-[11px] font-extrabold uppercase tracking-wider text-amber-800">
+                Documento Físico Escaneado Actualmente
+              </span>
+              <h4 id="qr-highlighted-course" class="text-base font-extrabold text-coftah-navy">—</h4>
+              <p id="qr-highlighted-meta" class="text-xs text-slate-600 mt-0.5">—</p>
+            </div>
+          </div>
+          <div id="qr-highlighted-badge" class="shrink-0"></div>
+        </div>
+      </div>
+
+      <!-- Lista Completa de Formaciones Realizadas con COFTAH -->
+      <div class="p-6">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-xs sm:text-sm font-extrabold uppercase tracking-wider text-coftah-navy flex items-center gap-2">
+            <i data-lucide="layers" class="w-4 h-4 text-coftah-blue"></i>
+            Historial Completo de Formaciones en COFTAH
+          </h3>
+          <span class="text-[11px] sm:text-xs text-slate-500">Actualización en tiempo real</span>
+        </div>
+
+        <div id="qr-courses-list" class="space-y-3">
+          <!-- Se rellena dinámicamente desde main-public.js -->
+        </div>
+      </div>
+
+      <!-- Pie de Validación -->
+      <div class="bg-slate-50 px-6 py-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500 gap-2">
+        <span>Verificación Oficial en Línea &bull; <strong class="text-coftah-navy">COFTAH ACREDITADOS</strong></span>
+        <span id="qr-timestamp" class="font-mono text-[11px]"></span>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- PIE DE PÁGINA -->
+  <footer class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
+    <div class="max-w-5xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+      <span>&copy; 2026 <strong class="text-coftah-navy">COFTAH ACREDITADOS</strong></span>
+      <span>Sistema Oficial de Certificación y Expediente QR</span>
+    </div>
+  </footer>
+
+  <!-- Motores Compartidos -->
+  <script src="coftah-core.js"></script>
+  <script src="main-public.js"></script>
+</body>
+</html>

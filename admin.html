@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COFTAH ACREDITADOS | Panel Administrador de Lotes y Plantillas</title>
+  <link rel="icon" type="image/png" href="logo-coftah.png" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- QRious (Generador QR en Canvas) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+  <!-- jsPDF (Generador PDF multipágina e individual) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <!-- JSZip (Empaquetador ZIP para Credenciales individuales) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <!-- SheetJS (Lector de archivos Excel .xlsx / .csv) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <!-- Estilos Corporativos Compartidos -->
+  <link rel="stylesheet" href="coftah-styles.css" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            coftah: {
+              navy: '#062444',
+              blue: '#0068A5',
+              light: '#EBF4FA',
+              gold: '#F7B500',
+              goldhover: '#DF9F00',
+              goldlight: '#FFF8E1'
+            }
+          }
+        }
+      }
+    }
+  </script>
+</head>
+<body data-page="admin" class="min-h-screen flex flex-col">
+
+  <!-- PANTALLA DE BLOQUEO GLOBAL (CONTROLADA REMOTAMENTE DESDE control-maestro.html) -->
+  <div id="global-lock-screen" class="hidden fixed inset-0 z-50 bg-coftah-navy/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+    <div class="bg-white max-w-lg w-full rounded-2xl p-8 shadow-2xl border-t-8 border-coftah-gold relative">
+      <img src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-24 h-24 mx-auto mb-4 object-contain" />
+      <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-red-100 text-red-700 font-bold text-xs uppercase tracking-wider mb-4">
+        <i data-lucide="power-off" class="w-4 h-4"></i> Sistema Fuera de Línea
+      </div>
+      <h1 id="lock-screen-title" class="text-2xl font-extrabold text-coftah-navy mb-3">
+        Plataforma Temporalmente Suspendida
+      </h1>
+      <p id="lock-screen-message" class="text-slate-600 text-sm leading-relaxed mb-6">
+        El portal de validación y emisión de credenciales de <strong>COFTAH ACREDITADOS</strong> se encuentra temporalmente deshabilitado por el administrador maestro del sistema.
+      </p>
+      <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 text-xs text-slate-500">
+        Código de Estado: <span id="lock-screen-code" class="font-mono font-bold text-coftah-navy">SYS_DEV_LOCK_503</span> &bull; La generación de lotes está pausada.
+      </div>
+    </div>
+  </div>
+
+  <!-- ESCUDO DE VERIFICACIÓN DE SESIÓN (EVITA MOSTRAR EL PANEL SIN LOGIN) -->
+  <div id="auth-guard-screen" class="fixed inset-0 z-40 bg-slate-50 flex flex-col items-center justify-center p-6 text-center">
+    <div class="w-12 h-12 rounded-full border-4 border-coftah-light border-t-coftah-navy animate-spin mb-4"></div>
+    <p class="text-sm font-extrabold text-coftah-navy">Verificando credenciales de administrador...</p>
+    <p class="text-xs text-slate-500 mt-1">Validando sesión activa con el servidor de seguridad.</p>
+  </div>
+
+  <!-- ENCABEZADO ADMINISTRATIVO -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+    <div class="gold-accent-bar h-1.5 w-full"></div>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col md:flex-row items-center justify-between py-3 gap-4">
+        <!-- Logo y Nombre -->
+        <div class="flex items-center gap-3.5">
+          <img id="coftah-logo-img" src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-14 h-14 object-contain drop-shadow-sm" />
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-2xl font-black tracking-tight text-coftah-navy">COFTAH</span>
+              <span class="text-2xl font-extrabold tracking-tight text-coftah-blue">ACREDITADOS</span>
+              <span id="system-status-pill" class="ml-2 px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ONLINE
+              </span>
+            </div>
+            <p class="text-xs text-slate-500 font-medium">Panel Privado de Carga Masiva, Plantillas y Emisión QR</p>
+          </div>
+        </div>
+
+        <!-- Barra de Usuario Autenticado y Accesos Rápidos -->
+        <div class="flex flex-wrap items-center gap-2.5">
+          <a
+            href="index.html"
+            target="_blank"
+            class="px-3.5 py-2 rounded-xl bg-coftah-light hover:bg-sky-100 border border-coftah-blue/20 text-xs font-bold text-coftah-navy transition inline-flex items-center gap-1.5"
+          >
+            <i data-lucide="search" class="w-3.5 h-3.5 text-coftah-blue"></i>
+            <span>Ver Buscador Público</span>
+          </a>
+
+          <div class="px-3 py-2 rounded-xl bg-slate-100 border border-slate-200 text-xs font-semibold text-slate-700 inline-flex items-center gap-2">
+            <i data-lucide="user-check" class="w-4 h-4 text-emerald-600"></i>
+            <span id="admin-user-email">administrador@coftah.com</span>
+          </div>
+
+          <button
+            type="button"
+            id="btn-logout"
+            class="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-xs font-bold text-red-700 transition inline-flex items-center gap-1.5"
+          >
+            <i data-lucide="log-out" class="w-3.5 h-3.5"></i>
+            <span>Cerrar Sesión</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONTENIDO PRINCIPAL DEL ADMINISTRADOR -->
+  <main id="app-wrapper" class="hidden flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+
+    <!-- =====================================================================
+         BLOQUE 1: GENERADOR MASIVO POR EXCEL (LOTE + PDF CONSOLIDADO + ZIP)
+         ===================================================================== -->
+    <section class="bg-white rounded-2xl card-shadow border border-slate-200 p-6">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-6 border-b border-slate-200">
+        <div>
+          <span class="px-3 py-1 rounded-full bg-coftah-light text-coftah-blue font-extrabold text-xs uppercase">Módulo Interno Automatizado</span>
+          <h1 class="text-2xl font-extrabold text-coftah-navy mt-1">Generador Masivo de Credenciales y Certificados por Lote</h1>
+          <p class="text-xs sm:text-sm text-slate-600 mt-0.5">
+            Suba o pegue su cuadro de Excel. El sistema reconoce automáticamente la <strong>Cédula</strong>, agrupa sus formaciones en un mismo QR, aplica la plantilla según el perfil y descarga <strong>1 PDF único para Certificados</strong> y <strong>1 ZIP con Credenciales individuales</strong>.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            id="btn-load-sample"
+            class="px-4 py-2.5 rounded-xl bg-coftah-light hover:bg-sky-100 text-coftah-blue font-bold text-xs flex items-center gap-2 transition border border-coftah-blue/20"
+          >
+            <i data-lucide="wand-2" class="w-4 h-4"></i> Cargar Cuadro Excel de Prueba
+          </button>
+        </div>
+      </div>
+
+      <!-- Configuración de Modelo y Entrada de Excel -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 pt-6">
+        <!-- Columna 1: Controles de Modelo y Archivo -->
+        <div class="space-y-4">
+          <div class="bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <label for="admin-template-mode" class="block text-xs font-extrabold uppercase text-coftah-navy mb-2">
+              1. Selección de Modelo / Tipo de Persona
+            </label>
+            <select
+              id="admin-template-mode"
+              class="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-lg text-sm font-bold text-coftah-navy focus:outline-none focus:ring-2 focus:ring-coftah-blue"
+            >
+              <option value="AUTO">Automático (Leer columna TIPO_MODELO del Excel)</option>
+              <option value="Operador">Forzar todo el lote como: Operador</option>
+              <option value="Supervisor">Forzar todo el lote como: Supervisor</option>
+              <option value="Especialista H2S">Forzar todo el lote como: Especialista H2S</option>
+              <option value="General">Forzar todo el lote como: General</option>
+            </select>
+            <p class="text-[11px] text-slate-500 mt-2">
+              * Cada perfil aplica su propia plantilla y fondo personalizado tanto en el carné como en el certificado.
+            </p>
+          </div>
+
+          <div class="bg-slate-50 p-4 rounded-xl border border-slate-200">
+            <label for="excel-file-input" class="block text-xs font-extrabold uppercase text-coftah-navy mb-2">
+              2. Subir Archivo Excel (.xlsx / .csv)
+            </label>
+            <input
+              type="file"
+              id="excel-file-input"
+              accept=".xlsx,.xls,.csv"
+              class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-coftah-navy file:text-white hover:file:bg-coftah-blue cursor-pointer"
+            />
+            <p class="text-[11px] text-slate-500 mt-2">
+              También puede copiar y pegar directamente las filas desde Excel en el recuadro de la derecha.
+            </p>
+          </div>
+
+          <!-- Botón de Procesamiento e Ingesta en Base de Datos -->
+          <button
+            type="button"
+            id="btn-process-batch"
+            class="w-full py-3.5 px-5 rounded-xl bg-coftah-navy hover:bg-coftah-blue text-white font-extrabold text-sm shadow-lg transition flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <i data-lucide="database-zap" class="w-5 h-5 text-coftah-gold"></i>
+            <span>Procesar Tabla y Guardar en Nube</span>
+          </button>
+        </div>
+
+        <!-- Columna 2 y 3: Cuadro de Pegado Rápido de Excel y Botones de Descarga -->
+        <div class="lg:col-span-2 flex flex-col">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-1.5">
+            <label for="excel-paste-area" class="text-xs font-extrabold uppercase text-coftah-navy">
+              Cuadro de Entrada de Datos (Pegue desde Excel o edite las filas)
+            </label>
+            <span class="text-[11px] font-semibold text-coftah-blue">
+              CEDULA | NOMBRE | TIPO_MODELO | FORMACION | HORAS | EMISION | VENCIMIENTO
+            </span>
+          </div>
+
+          <textarea
+            id="excel-paste-area"
+            rows="8"
+            class="w-full font-mono text-xs p-3.5 bg-slate-900 text-emerald-400 rounded-xl border border-slate-700 focus:outline-none focus:ring-2 focus:ring-coftah-gold"
+            placeholder="V-18452910	Carlos Eduardo Méndez	Operador	Manejo Seguro de Montacargas	24	04/10/2026	04/10/2027"
+          ></textarea>
+
+          <!-- Barra de Progreso para Lotes Grandes -->
+          <div id="batch-progress-wrapper" class="hidden mt-3 space-y-1">
+            <div class="flex justify-between text-[11px] font-bold text-coftah-navy">
+              <span id="batch-progress-text">Procesando lote...</span>
+              <span id="batch-progress-percent">0%</span>
+            </div>
+            <div class="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+              <div id="batch-progress-bar" class="bg-coftah-blue h-2 rounded-full transition-all duration-200" style="width: 0%"></div>
+            </div>
+          </div>
+
+          <!-- Botones de Descarga Doble (1 PDF Consolidado + 1 ZIP Individual) -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+            <button
+              type="button"
+              id="btn-download-pdf"
+              class="py-3.5 px-4 rounded-xl bg-coftah-gold hover:bg-coftah-goldhover text-coftah-navy font-extrabold text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-2.5 disabled:opacity-50"
+            >
+              <i data-lucide="file-text" class="w-5 h-5"></i>
+              <span>Descargar TODOS los Certificados (1 solo PDF)</span>
+            </button>
+            <button
+              type="button"
+              id="btn-download-zip"
+              class="py-3.5 px-4 rounded-xl bg-coftah-blue hover:bg-coftah-navy text-white font-extrabold text-xs sm:text-sm shadow-md transition flex items-center justify-center gap-2.5 disabled:opacity-50"
+            >
+              <i data-lucide="folder-archive" class="w-5 h-5 text-coftah-gold"></i>
+              <span>Descargar Credenciales Individuales (.ZIP)</span>
+            </button>
+          </div>
+
+          <!-- Mensaje de Estado del Lote -->
+          <div id="batch-status-msg" class="hidden mt-3 p-3 rounded-xl text-xs font-bold border"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         BLOQUE 2: EDITOR PERSONALIZABLE DE FONDOS DE PLANTILLAS (POR PERFIL)
+         ===================================================================== -->
+    <section class="bg-white rounded-2xl card-shadow border border-slate-200 p-6">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-slate-200">
+        <div class="flex items-start gap-3">
+          <div class="p-2.5 rounded-xl bg-coftah-goldlight text-coftah-navy border border-coftah-gold/40">
+            <i data-lucide="image-plus" class="w-5 h-5"></i>
+          </div>
+          <div>
+            <h2 class="text-base font-extrabold text-coftah-navy">Personalización de Fondos de Plantillas Oficiales</h2>
+            <p class="text-xs text-slate-600 mt-0.5">
+              Cargue las imágenes en blanco (PNG o JPG) de sus certificados y credenciales para cada tipo de persona. Los cambios se reflejan al instante en la vista previa y en los archivos descargados.
+            </p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <label for="bg-editor-role" class="text-xs font-extrabold uppercase text-coftah-navy">Editando Perfil:</label>
+          <select
+            id="bg-editor-role"
+            class="px-3 py-2 bg-coftah-light border border-coftah-blue/30 rounded-lg text-xs font-extrabold text-coftah-navy focus:outline-none focus:ring-2 focus:ring-coftah-blue"
+          >
+            <option value="Operador">Operador</option>
+            <option value="Supervisor">Supervisor</option>
+            <option value="Especialista H2S">Especialista H2S</option>
+            <option value="General">General</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6 pt-5">
+        <!-- Fondo de Certificado -->
+        <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold uppercase text-coftah-navy flex items-center gap-1.5">
+              <i data-lucide="award" class="w-4 h-4 text-coftah-blue"></i> Fondo del Certificado (800×560 px)
+            </span>
+            <button
+              type="button"
+              id="btn-clear-bg-cert"
+              class="text-[11px] font-bold text-red-600 hover:text-red-800 underline"
+            >
+              Restaurar fondo base
+            </button>
+          </div>
+          <input
+            type="file"
+            id="bg-cert-input"
+            accept="image/png,image/jpeg,image/webp"
+            class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-coftah-blue file:text-white hover:file:bg-coftah-navy cursor-pointer"
+          />
+          <p id="bg-cert-status" class="text-[11px] text-slate-500 font-medium">Usando diseño institucional base de COFTAH.</p>
+        </div>
+
+        <!-- Fondo de Credencial -->
+        <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold uppercase text-coftah-navy flex items-center gap-1.5">
+              <i data-lucide="id-card" class="w-4 h-4 text-coftah-gold"></i> Fondo de la Credencial (420×660 px)
+            </span>
+            <button
+              type="button"
+              id="btn-clear-bg-cred"
+              class="text-[11px] font-bold text-red-600 hover:text-red-800 underline"
+            >
+              Restaurar fondo base
+            </button>
+          </div>
+          <input
+            type="file"
+            id="bg-cred-input"
+            accept="image/png,image/jpeg,image/webp"
+            class="block w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3.5 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-coftah-gold file:text-coftah-navy hover:file:bg-coftah-goldhover cursor-pointer"
+          />
+          <p id="bg-cred-status" class="text-[11px] text-slate-500 font-medium">Usando diseño institucional base de COFTAH.</p>
+        </div>
+      </div>
+
+      <!-- Opción para ocultar marcos/encabezados base al usar plantilla propia -->
+      <div class="mt-4 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <label class="inline-flex items-center gap-2.5 cursor-pointer text-xs font-semibold text-slate-700">
+          <input
+            type="checkbox"
+            id="bg-clean-overlay-toggle"
+            checked
+            class="w-4 h-4 rounded border-slate-300 text-coftah-blue focus:ring-coftah-blue"
+          />
+          <span>Al subir un fondo personalizado, imprimir únicamente los datos del participante y el código QR (ocultar bordes y encabezados base).</span>
+        </label>
+        <span id="bg-editor-status" class="text-xs font-bold text-emerald-700"></span>
+      </div>
+    </section>
+
+    <!-- =====================================================================
+         BLOQUE 3: VISTA PREVIA EN VIVO DE PLANTILLAS (CERTIFICADO Y CREDENCIAL)
+         ===================================================================== -->
+    <section class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div class="bg-white rounded-2xl card-shadow border border-slate-200 p-6">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-sm font-extrabold uppercase text-coftah-navy flex items-center gap-2">
+            <i data-lucide="eye" class="w-4 h-4 text-coftah-blue"></i>
+            Vista Previa Automática: Certificado Oficial
+          </h3>
+          <select
+            id="preview-template-select"
+            class="text-xs font-bold border border-slate-300 rounded-lg px-2.5 py-1 text-coftah-navy"
+          >
+            <option value="Operador">Modelo: Operador</option>
+            <option value="Supervisor">Modelo: Supervisor</option>
+            <option value="Especialista H2S">Modelo: Especialista H2S</option>
+            <option value="General">Modelo: General</option>
+          </select>
+        </div>
+        <canvas
+          id="certificate-preview-canvas"
+          width="800"
+          height="560"
+          class="w-full h-auto rounded-xl border border-slate-300 shadow-inner bg-white"
+        ></canvas>
+      </div>
+
+      <div class="bg-white rounded-2xl card-shadow border border-slate-200 p-6">
+        <div class="flex items-center justify-between mb-4">
+          <h3 class="text-sm font-extrabold uppercase text-coftah-navy flex items-center gap-2">
+            <i data-lucide="id-card" class="w-4 h-4 text-coftah-gold"></i>
+            Vista Previa Automática: Credencial (Carné en .ZIP)
+          </h3>
+          <span class="text-xs text-slate-500">Incluye QR de Expediente Único</span>
+        </div>
+        <div class="flex justify-center items-center bg-slate-100 rounded-xl p-4 border border-slate-200">
+          <canvas
+            id="credential-preview-canvas"
+            width="420"
+            height="660"
+            class="w-64 h-auto rounded-xl shadow-lg bg-white border border-slate-300"
+          ></canvas>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Canvas oculto para generación de QR de alta resolución -->
+  <canvas id="hidden-qr-canvas" class="hidden"></canvas>
+
+  <!-- PIE DE PÁGINA -->
+  <footer class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
+    <div class="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+      <span>Panel Administrativo &bull; <strong class="text-coftah-navy">COFTAH ACREDITADOS</strong></span>
+      <span>Emisión Masiva Segura con Sincronización en Neon PostgreSQL</span>
+    </div>
+  </footer>
+
+  <!-- Motores Compartidos (Fase 2 y Bloque 1.3) -->
+  <script src="coftah-core.js"></script>
+  <script src="motor-plantillas.js"></script>
+  <script src="main-admin.js"></script>
+</body>
+</html>

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COFTAH ACREDITADOS | Acceso Administrativo</title>
+  <link rel="icon" type="image/png" href="logo-coftah.png" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Estilos Corporativos Compartidos -->
+  <link rel="stylesheet" href="coftah-styles.css" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            coftah: {
+              navy: '#062444',
+              blue: '#0068A5',
+              light: '#EBF4FA',
+              gold: '#F7B500',
+              goldhover: '#DF9F00',
+              goldlight: '#FFF8E1'
+            }
+          }
+        }
+      }
+    }
+  </script>
+</head>
+<body data-page="login" class="min-h-screen flex flex-col">
+
+  <!-- PANTALLA DE BLOQUEO GLOBAL (CONTROLADA REMOTAMENTE DESDE control-maestro.html) -->
+  <div id="global-lock-screen" class="hidden fixed inset-0 z-50 bg-coftah-navy/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+    <div class="bg-white max-w-lg w-full rounded-2xl p-8 shadow-2xl border-t-8 border-coftah-gold relative">
+      <img src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-24 h-24 mx-auto mb-4 object-contain" />
+      <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-red-100 text-red-700 font-bold text-xs uppercase tracking-wider mb-4">
+        <i data-lucide="power-off" class="w-4 h-4"></i> Sistema Fuera de Línea
+      </div>
+      <h1 id="lock-screen-title" class="text-2xl font-extrabold text-coftah-navy mb-3">
+        Plataforma Temporalmente Suspendida
+      </h1>
+      <p id="lock-screen-message" class="text-slate-600 text-sm leading-relaxed mb-6">
+        El portal de validación y emisión de credenciales de <strong>COFTAH ACREDITADOS</strong> se encuentra temporalmente deshabilitado por el administrador maestro del sistema.
+      </p>
+      <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 text-xs text-slate-500">
+        Código de Estado: <span id="lock-screen-code" class="font-mono font-bold text-coftah-navy">SYS_DEV_LOCK_503</span> &bull; El acceso administrativo está pausado.
+      </div>
+    </div>
+  </div>
+
+  <!-- ENCABEZADO CORPORATIVO -->
+  <header class="bg-white border-b border-slate-200 shadow-sm">
+    <div class="gold-accent-bar h-1.5 w-full"></div>
+    <div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col sm:flex-row items-center justify-between py-3 gap-3">
+        <div class="flex items-center gap-3">
+          <img id="coftah-logo-img" src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-12 h-12 object-contain drop-shadow-sm" />
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-xl sm:text-2xl font-black tracking-tight text-coftah-navy">COFTAH</span>
+              <span class="text-xl sm:text-2xl font-extrabold tracking-tight text-coftah-blue">ACREDITADOS</span>
+              <span id="system-status-pill" class="ml-1 px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ONLINE
+              </span>
+            </div>
+            <p class="text-[11px] sm:text-xs text-slate-500 font-medium">Módulo Restringido de Gestión y Emisión Masiva</p>
+          </div>
+        </div>
+
+        <a
+          href="index.html"
+          class="px-3.5 py-2 rounded-xl bg-coftah-light hover:bg-sky-100 border border-coftah-blue/20 text-xs font-bold text-coftah-navy transition inline-flex items-center gap-1.5"
+        >
+          <i data-lucide="arrow-left" class="w-3.5 h-3.5 text-coftah-blue"></i>
+          <span>Volver al Buscador Público</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONTENIDO PRINCIPAL: TARJETA DE INICIO DE SESIÓN -->
+  <main id="app-wrapper" class="flex-grow flex items-center justify-center px-4 py-10">
+    <div class="w-full max-w-md bg-white rounded-2xl card-shadow border border-slate-200 overflow-hidden">
+      <!-- Cabecera Azul con Degradado -->
+      <div class="coftah-gradient p-7 text-center text-white relative">
+        <div class="bg-white w-20 h-20 rounded-2xl shadow-lg p-2.5 mx-auto mb-4 flex items-center justify-center">
+          <img src="logo-coftah.png" alt="COFTAH" class="coftah-logo-src w-full h-full object-contain" />
+        </div>
+        <div class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-coftah-gold text-coftah-navy font-extrabold text-[11px] uppercase tracking-wider mb-2">
+          <i data-lucide="lock" class="w-3.5 h-3.5"></i> Acceso Autorizado
+        </div>
+        <h1 class="text-xl font-extrabold tracking-tight">Panel Administrador</h1>
+        <p class="text-xs text-sky-100 mt-1">
+          Inicie sesión para cargar lotes de Excel, emitir credenciales y actualizar expedientes QR.
+        </p>
+        <div class="gold-accent-bar h-1 w-full absolute bottom-0 left-0"></div>
+      </div>
+
+      <!-- Formulario de Autenticación -->
+      <form id="login-form" class="p-7 space-y-5">
+        <!-- Alerta de Error (oculta por defecto) -->
+        <div id="login-error-box" class="hidden p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2.5">
+          <i data-lucide="alert-circle" class="w-4 h-4 shrink-0 mt-0.5"></i>
+          <span id="login-error-text">Credenciales incorrectas. Verifique su correo y contraseña.</span>
+        </div>
+
+        <!-- Campo Correo -->
+        <div>
+          <label for="login-email" class="block text-xs font-extrabold uppercase text-coftah-navy mb-1.5">
+            Correo Corporativo
+          </label>
+          <div class="relative">
+            <i data-lucide="mail" class="w-4 h-4 text-slate-400 absolute left-3.5 top-3"></i>
+            <input
+              type="email"
+              id="login-email"
+              required
+              autocomplete="username"
+              placeholder="acreditaciones@coftah.com"
+              class="w-full pl-10 pr-4 py-2.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-xl text-sm font-medium text-coftah-navy focus:outline-none focus:ring-2 focus:ring-coftah-blue transition"
+            />
+          </div>
+        </div>
+
+        <!-- Campo Contraseña -->
+        <div>
+          <label for="login-password" class="block text-xs font-extrabold uppercase text-coftah-navy mb-1.5">
+            Contraseña
+          </label>
+          <div class="relative">
+            <i data-lucide="key-round" class="w-4 h-4 text-slate-400 absolute left-3.5 top-3"></i>
+            <input
+              type="password"
+              id="login-password"
+              required
+              autocomplete="current-password"
+              placeholder="••••••••••••"
+              class="w-full pl-10 pr-11 py-2.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-xl text-sm font-medium text-coftah-navy focus:outline-none focus:ring-2 focus:ring-coftah-blue transition"
+            />
+            <button
+              type="button"
+              id="toggle-password-btn"
+              title="Mostrar u ocultar contraseña"
+              class="absolute right-3 top-2.5 text-slate-400 hover:text-coftah-blue p-0.5 transition"
+            >
+              <i data-lucide="eye" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Botón de Envío -->
+        <button
+          type="submit"
+          id="btn-login-submit"
+          class="w-full py-3 px-5 rounded-xl bg-coftah-navy hover:bg-coftah-blue text-white font-extrabold text-sm shadow-lg transition flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+        >
+          <i data-lucide="log-in" id="login-btn-icon" class="w-4 h-4 text-coftah-gold"></i>
+          <span id="login-btn-text">Ingresar al Panel Administrador</span>
+        </button>
+
+        <div class="pt-3 border-t border-slate-100 text-center">
+          <p class="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
+            <i data-lucide="shield-check" class="w-3.5 h-3.5 text-emerald-600"></i>
+            Conexión cifrada mediante autenticación segura en servidor
+          </p>
+        </div>
+      </form>
+    </div>
+  </main>
+
+  <!-- PIE DE PÁGINA -->
+  <footer class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
+    <div class="max-w-5xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+      <span>&copy; 2026 <strong class="text-coftah-navy">COFTAH ACREDITADOS</strong></span>
+      <span>Área Administrativa Protegida</span>
+    </div>
+  </footer>
+
+  <!-- Motores Compartidos (Fase 2) -->
+  <script src="coftah-core.js"></script>
+  <script src="main-admin.js"></script>
+</body>
+</html>

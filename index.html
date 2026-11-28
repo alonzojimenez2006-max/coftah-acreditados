@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>COFTAH ACREDITADOS | Consulta Pública y Corporativa</title>
+  <link rel="icon" type="image/png" href="logo-coftah.png" />
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Estilos Corporativos Compartidos -->
+  <link rel="stylesheet" href="coftah-styles.css" />
+
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            coftah: {
+              navy: '#062444',
+              blue: '#0068A5',
+              light: '#EBF4FA',
+              gold: '#F7B500',
+              goldhover: '#DF9F00',
+              goldlight: '#FFF8E1'
+            }
+          }
+        }
+      }
+    }
+  </script>
+</head>
+<body data-page="index" class="min-h-screen flex flex-col">
+
+  <!-- PANTALLA DE BLOQUEO GLOBAL (CONTROLADA REMOTAMENTE DESDE control-maestro.html) -->
+  <div id="global-lock-screen" class="hidden fixed inset-0 z-50 bg-coftah-navy/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center">
+    <div class="bg-white max-w-lg w-full rounded-2xl p-8 shadow-2xl border-t-8 border-coftah-gold relative">
+      <img src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-24 h-24 mx-auto mb-4 object-contain" />
+      <div class="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-red-100 text-red-700 font-bold text-xs uppercase tracking-wider mb-4">
+        <i data-lucide="power-off" class="w-4 h-4"></i> Sistema Fuera de Línea
+      </div>
+      <h1 id="lock-screen-title" class="text-2xl font-extrabold text-coftah-navy mb-3">
+        Plataforma Temporalmente Suspendida
+      </h1>
+      <p id="lock-screen-message" class="text-slate-600 text-sm leading-relaxed mb-6">
+        El portal de validación y emisión de credenciales de <strong>COFTAH ACREDITADOS</strong> se encuentra temporalmente deshabilitado por el administrador maestro del sistema.
+      </p>
+      <div class="bg-slate-50 rounded-xl p-4 border border-slate-200 text-xs text-slate-500">
+        Código de Estado: <span id="lock-screen-code" class="font-mono font-bold text-coftah-navy">SYS_DEV_LOCK_503</span> &bull; Las consultas de QR y expedientes están pausadas.
+      </div>
+    </div>
+  </div>
+
+  <!-- ENCABEZADO CORPORATIVO COFTAH ACREDITADOS -->
+  <header class="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-sm">
+    <div class="gold-accent-bar h-1.5 w-full"></div>
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col md:flex-row items-center justify-between py-3 gap-4">
+        <!-- Logo y Nombre -->
+        <div class="flex items-center gap-3.5">
+          <img id="coftah-logo-img" src="logo-coftah.png" alt="COFTAH Logo" class="coftah-logo-src w-14 h-14 object-contain drop-shadow-sm" />
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="text-2xl font-black tracking-tight text-coftah-navy">COFTAH</span>
+              <span class="text-2xl font-extrabold tracking-tight text-coftah-blue">ACREDITADOS</span>
+              <span id="system-status-pill" class="ml-2 px-2.5 py-0.5 text-[11px] font-bold rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ONLINE
+              </span>
+            </div>
+            <p class="text-xs text-slate-500 font-medium">Sistema Oficial de Validación QR, Expediente Único y Emisión de Credenciales</p>
+          </div>
+        </div>
+
+        <!-- Indicador Institucional de Módulo Público -->
+        <div class="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-coftah-light border border-coftah-blue/20 text-xs font-bold text-coftah-navy">
+          <i data-lucide="shield-check" class="w-4 h-4 text-coftah-blue"></i>
+          <span>Portal Oficial de Consulta Corporativa</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONTENIDO PRINCIPAL: BUSCADOR POR CÉDULA O NOMBRE -->
+  <main id="app-wrapper" class="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <section id="section-search" class="space-y-6">
+      <div class="bg-white rounded-2xl card-shadow border border-slate-200 overflow-hidden">
+        <!-- Cabecera Azul Marino + Dorado -->
+        <div class="coftah-gradient p-6 text-white relative">
+          <h1 class="text-xl font-extrabold flex items-center gap-2">
+            <i data-lucide="search-check" class="w-6 h-6 text-coftah-gold"></i>
+            Consulta Pública y Corporativa de Acreditados (Sin Escanear QR)
+          </h1>
+          <p class="text-xs sm:text-sm text-sky-100 mt-1">
+            Busque a cualquier participante por su <strong>Número de Cédula</strong> o <strong>Nombre y Apellido</strong> para verificar sus credenciales y fechas de vencimiento.
+          </p>
+          <div class="gold-accent-bar h-1 w-full absolute bottom-0 left-0"></div>
+        </div>
+
+        <!-- Controles de Búsqueda -->
+        <div class="p-6 bg-slate-50 border-b border-slate-200">
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+            <div class="md:col-span-2">
+              <label for="search-input" class="block text-xs font-bold text-coftah-navy uppercase mb-1">
+                Buscar por Cédula o Nombre del Participante
+              </label>
+              <div class="flex gap-2">
+                <div class="relative flex-grow">
+                  <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-3"></i>
+                  <input
+                    type="text"
+                    id="search-input"
+                    placeholder="Ej: 18452910 o Carlos Méndez..."
+                    autocomplete="off"
+                    class="w-full pl-10 pr-4 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-coftah-blue"
+                  />
+                </div>
+                <button
+                  type="button"
+                  id="btn-search"
+                  class="px-5 py-2.5 rounded-xl bg-coftah-navy hover:bg-coftah-blue text-white font-bold text-sm transition flex items-center gap-1.5 shrink-0 shadow-sm"
+                >
+                  <i data-lucide="search" class="w-4 h-4 text-coftah-gold"></i>
+                  <span>Buscar</span>
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label for="search-role-filter" class="block text-xs font-bold text-coftah-navy uppercase mb-1">
+                Filtrar por Tipo / Perfil
+              </label>
+              <select
+                id="search-role-filter"
+                class="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-coftah-blue"
+              >
+                <option value="ALL">Todos los Perfiles</option>
+                <option value="Operador">Operador</option>
+                <option value="Supervisor">Supervisor</option>
+                <option value="Especialista H2S">Especialista H2S</option>
+                <option value="General">General / Administrativo</option>
+              </select>
+            </div>
+
+            <div>
+              <label for="search-status-filter" class="block text-xs font-bold text-coftah-navy uppercase mb-1">
+                Estado de Certificación
+              </label>
+              <select
+                id="search-status-filter"
+                class="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-coftah-blue"
+              >
+                <option value="ALL">Todos los Estados</option>
+                <option value="VIGENTE">Con Cursos Vigentes</option>
+                <option value="POR_VENCER">Próximos a Vencer</option>
+                <option value="VENCIDO">Con Cursos Vencidos</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tabla de Resultados -->
+        <div class="p-6 overflow-x-auto">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+            <span id="search-results-count" class="text-xs font-bold text-slate-600">
+              Ingrese un número de cédula o nombre para consultar expedientes.
+            </span>
+            <button
+              type="button"
+              id="btn-clear-search"
+              class="text-xs font-bold text-coftah-blue hover:text-coftah-navy underline self-start sm:self-auto"
+            >
+              Limpiar filtros
+            </button>
+          </div>
+
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="border-b-2 border-slate-200 text-[11px] font-extrabold uppercase text-slate-500 bg-slate-50">
+                <th class="py-3 px-4">Cédula</th>
+                <th class="py-3 px-4">Participante</th>
+                <th class="py-3 px-4">Perfil / Modelo</th>
+                <th class="py-3 px-4">Formaciones Realizadas</th>
+                <th class="py-3 px-4">Estado General</th>
+                <th class="py-3 px-4 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="search-results-tbody" class="divide-y divide-slate-200 text-sm">
+              <tr>
+                <td colspan="6" class="py-12 px-4 text-center text-slate-500">
+                  <div class="flex flex-col items-center justify-center gap-2">
+                    <div class="p-3 rounded-full bg-coftah-light text-coftah-blue">
+                      <i data-lucide="user-search" class="w-6 h-6"></i>
+                    </div>
+                    <p class="text-sm font-semibold text-coftah-navy">Consulta de Expedientes en Línea</p>
+                    <p class="text-xs text-slate-500 max-w-md">
+                      Escriba la cédula o el nombre completo del participante en la barra superior para desplegar sus acreditaciones vigentes e historial en COFTAH.
+                    </p>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <!-- Controles de Paginación (Escalabilidad 20k - 300k registros) -->
+          <div id="pagination-controls" class="hidden mt-5 pt-4 border-t border-slate-200 flex items-center justify-between">
+            <button
+              type="button"
+              id="btn-prev-page"
+              disabled
+              class="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-coftah-navy disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center gap-1"
+            >
+              <i data-lucide="chevron-left" class="w-4 h-4"></i> Anterior
+            </button>
+            <span id="page-indicator" class="text-xs font-bold text-slate-600">Página 1</span>
+            <button
+              type="button"
+              id="btn-next-page"
+              disabled
+              class="px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-bold text-coftah-navy disabled:opacity-40 disabled:cursor-not-allowed transition inline-flex items-center gap-1"
+            >
+              Siguiente <i data-lucide="chevron-right" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- PIE DE PÁGINA -->
+  <footer class="bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500">
+    <div class="max-w-7xl mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
+      <span>Verificación Oficial &bull; <strong class="text-coftah-navy">COFTAH ACREDITADOS</strong></span>
+      <span>Registro Maestro de Formaciones y Vigencias</span>
+    </div>
+  </footer>
+
+  <!-- Motores Compartidos (Fase 2) -->
+  <script src="coftah-core.js"></script>
+  <script src="main-public.js"></script>
+</body>
+</html>

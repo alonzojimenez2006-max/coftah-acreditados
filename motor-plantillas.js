@@ -2,8 +2,8 @@
  * ============================================================================
  * COFTAH ACREDITADOS - MOTOR DE PLANTILLAS, FONDOS Y EXPORTACIÓN PDF/ZIP
  * Archivo: motor-plantillas.js
- * Calibrado a formato Carta Horizontal (1100 x 850 px) según CERTIFICADO.pdf
- * Soporta: Código de Certificado, Código de Credencial, Ubicación y QR.
+ * Certificado: Formato Carta VERTICAL (850 x 1100 px) calibrado al formato COFTAH.
+ * Credencial:  Formato Carné VERTICAL (420 x 660 px) con Código de Credencial.
  * Requiere: coftah-core.js, QRious, jsPDF, JSZip
  * ============================================================================
  */
@@ -21,23 +21,25 @@
   ];
 
   // ==========================================================================
-  // 1. CONFIGURACIÓN EDITABLE DE COORDENADAS (CARTA HORIZONTAL 1100x850)
+  // 1. COORDENADAS EDITABLES (CARTA VERTICAL 850x1100 Y CREDENCIAL 420x660)
   // ==========================================================================
   const LAYOUT_CONFIG = {
     cert: {
-      width: 1100,
-      height: 850,
-      maxTextWidth: 860,
-      nombre: { x: 550, y: 308, maxFont: 36, minFont: 22, color: "#062444" },
-      cedula: { x: 550, y: 346, fontSize: 21, color: "#062444" },
-      intro: { x: 550, y: 388, fontSize: 18, color: "#1E293B" },
-      formacion: { x: 550, y: 426, maxFont: 21, minFont: 15, lineHeight: 27, maxLines: 3, color: "#062444" },
-      horasUbicacion: { x: 550, y: 516, fontSize: 17, color: "#1E293B" },
-      notaCredencial: { x: 550, y: 548, fontSize: 15, color: "#334155" },
-      fecha: { x: 550, y: 582, fontSize: 17, color: "#062444" },
-      // Esquina superior derecha (zona libre sin tocar título, firmas ni logos)
-      qr: { x: 945, y: 44, size: 110 },
-      codigoCert: { x: 1000, y: 170, fontSize: 11, color: "#062444" }
+      width: 850,
+      height: 1100,
+      maxTextWidth: 680,
+      centerX: 425,
+      // Bloque central dinámico (respeta cabecera superior y firmas/sello inferiores)
+      nombre: { y: 375, maxFont: 34, minFont: 20, color: "#062444" },
+      cedula: { y: 416, fontSize: 21, color: "#062444" },
+      intro: { y: 462, fontSize: 18, color: "#1E293B" },
+      formacion: { startY: 502, fontSize: 20, lineHeight: 28, maxLines: 4, color: "#062444" },
+      horasUbicacion: { fontSize: 17, lineHeight: 24, maxLines: 2, color: "#1E293B" },
+      notaCredencial: { fontSize: 15, color: "#334155" },
+      fecha: { fontSize: 17, color: "#062444" },
+      // Código QR + Código de Certificado en esquina superior derecha (zona limpia)
+      qr: { x: 702, y: 42, size: 104 },
+      codigoCert: { x: 754, y: 162, fontSize: 10, color: "#062444" }
     },
     cred: {
       width: 420,
@@ -218,8 +220,7 @@
         lines.push(currentLine);
         currentLine = words[i];
         if (lines.length === maxLines - 1) {
-          const rest = words.slice(i).join(" ");
-          lines.push(rest);
+          lines.push(words.slice(i).join(" "));
           currentLine = "";
           break;
         }
@@ -229,10 +230,20 @@
     }
     if (currentLine) lines.push(currentLine);
 
-    lines.slice(0, maxLines).forEach((line, idx) => {
-      drawFittedText(ctx, line, x, startY + idx * lineHeight, maxWidth, fontSize, Math.max(12, fontSize - 4), weight);
+    const rendered = lines.slice(0, maxLines);
+    rendered.forEach((line, idx) => {
+      drawFittedText(
+        ctx,
+        line,
+        x,
+        startY + idx * lineHeight,
+        maxWidth,
+        fontSize,
+        Math.max(12, fontSize - 4),
+        weight
+      );
     });
-    return lines.length;
+    return rendered.length;
   }
 
   function renderQrToHiddenCanvas(urlText) {
@@ -250,7 +261,7 @@
   }
 
   // ==========================================================================
-  // 4. RENDERIZADO DE CERTIFICADO HORIZONTAL (1100 x 850 px)
+  // 4. RENDERIZADO DE CERTIFICADO VERTICAL (850 x 1100 px)
   // ==========================================================================
   function renderCertificateOnCanvas(canvas, data) {
     if (!canvas) return;
@@ -261,6 +272,7 @@
     const ctx = canvas.getContext("2d");
     const W = cfg.width;
     const H = cfg.height;
+    const cx = cfg.centerX;
     const theme = getRoleTheme(data.perfil);
     const activeBg = getCustomBackgroundImage(data.perfil, "cert");
     const useCleanOverlay = Boolean(activeBg && cleanOverlayMode);
@@ -274,29 +286,51 @@
       ctx.fillRect(0, 0, W, H);
     }
 
-    // Marco base de respaldo solo si aún no se subió fondo-certificado.png
+    // Respaldo institucional vertical solo si aún no está cargado fondo-certificado.png
     if (!useCleanOverlay) {
       ctx.fillStyle = "#062444";
-      ctx.fillRect(0, 0, W, 28);
+      ctx.fillRect(0, 0, W, 26);
       ctx.fillStyle = theme.accent;
-      ctx.fillRect(0, 28, W, 8);
+      ctx.fillRect(0, 26, W, 8);
       ctx.strokeStyle = "#0068A5";
       ctx.lineWidth = 3;
-      ctx.strokeRect(28, 52, W - 56, H - 84);
-      if (logoReady && logoImageObj) ctx.drawImage(logoImageObj, 60, 75, 95, 95);
+      ctx.strokeRect(26, 48, W - 52, H - 76);
+
+      if (logoReady && logoImageObj) ctx.drawImage(logoImageObj, 54, 68, 92, 92);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#062444";
-      ctx.font = "bold 36px Inter, Arial, sans-serif";
-      ctx.fillText("CERTIFICADO", W / 2, 130);
-      ctx.font = "600 22px Inter, Arial, sans-serif";
-      ctx.fillText("de Asistencia", W / 2, 165);
+      ctx.font = "bold 40px Inter, Arial, sans-serif";
+      ctx.fillText("CERTIFICADO", cx, 190);
+      ctx.fillStyle = "#0068A5";
+      ctx.font = "600 24px Inter, Arial, sans-serif";
+      ctx.fillText("de Asistencia", cx, 228);
       ctx.fillStyle = "#475569";
       ctx.font = "18px Inter, Arial, sans-serif";
-      ctx.fillText("Orgullosamente entregado a:", W / 2, 235);
+      ctx.fillText("Orgullosamente entregado a:", cx, 310);
+
+      // Guías de firmas base
+      ctx.strokeStyle = "#94A3B8";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(95, 865);
+      ctx.lineTo(315, 865);
+      ctx.moveTo(535, 865);
+      ctx.lineTo(755, 865);
+      ctx.stroke();
+
+      ctx.fillStyle = "#062444";
+      ctx.font = "bold 14px Inter, Arial, sans-serif";
+      ctx.fillText("Director", 205, 888);
+      ctx.fillText("Gaspar Bertolino", 205, 908);
+      ctx.fillText("Coord. Formación y Certificación", 645, 888);
+
+      ctx.fillStyle = "#64748B";
+      ctx.font = "12px Inter, Arial, sans-serif";
+      ctx.fillText("RIF J-29507580-4  |  www.coftah.com  |  www.coftah-elearning.com", cx, 1035);
     }
 
-    // --- BLOQUE CENTRAL DINÁMICO (CALIBRADO AL FORMATO LLENO) ---
+    // --- BLOQUE CENTRAL DINÁMICO (FLUJO VERTICAL SIN SUPERPOSICIONES) ---
     ctx.textAlign = "center";
 
     // 1. Nombre completo en mayúsculas
@@ -304,7 +338,7 @@
     drawFittedText(
       ctx,
       String(data.nombre || "").toUpperCase(),
-      cfg.nombre.x,
+      cx,
       cfg.nombre.y,
       cfg.maxTextWidth,
       cfg.nombre.maxFont,
@@ -315,55 +349,70 @@
     // 2. Cédula formateada (C.I: V.-16.251.498)
     ctx.fillStyle = cfg.cedula.color;
     ctx.font = `bold ${cfg.cedula.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText(`C.I: ${formatCedulaVisual(data.cedula)}`, cfg.cedula.x, cfg.cedula.y);
+    ctx.fillText(`C.I: ${formatCedulaVisual(data.cedula)}`, cx, cfg.cedula.y);
 
     // 3. Frase introductoria
     ctx.fillStyle = cfg.intro.color;
     ctx.font = `500 ${cfg.intro.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText("Por haber culminado la Acción de Formación", cfg.intro.x, cfg.intro.y);
+    ctx.fillText("Por haber culminado la Acción de Formación", cx, cfg.intro.y);
 
     // 4. Nombre de la formación entre comillas (multilínea automático)
     ctx.fillStyle = cfg.formacion.color;
     const quotedCourse = `"${String(data.formacion || "").trim().toUpperCase()}"`;
-    const linesUsed = drawWrappedText(
+    const courseLines = drawWrappedText(
       ctx,
       quotedCourse,
-      cfg.formacion.x,
-      cfg.formacion.y,
+      cx,
+      cfg.formacion.startY,
       cfg.maxTextWidth,
-      cfg.formacion.maxFont,
+      cfg.formacion.fontSize,
       cfg.formacion.lineHeight,
       cfg.formacion.maxLines,
       "bold"
     );
 
-    const extraOffset = Math.max(0, linesUsed - 2) * 16;
+    let cursorY = cfg.formacion.startY + courseLines * cfg.formacion.lineHeight + 14;
 
-    // 5. Horas y ubicación
+    // 5. Horas y ciudad/estado (se ajusta a 1 o 2 líneas automáticamente)
     const horasStr = String(data.horas || 8).padStart(2, "0");
     const ubicacionStr = String(data.ubicacion || "").trim();
     const horasLine = ubicacionStr
       ? `(${horasStr} horas) en la ciudad de ${ubicacionStr}.`
       : `(${horasStr} horas académicas).`;
+
     ctx.fillStyle = cfg.horasUbicacion.color;
-    drawFittedText(ctx, horasLine, cfg.horasUbicacion.x, cfg.horasUbicacion.y + extraOffset, cfg.maxTextWidth, cfg.horasUbicacion.fontSize, 13, "600");
+    const horasLines = drawWrappedText(
+      ctx,
+      horasLine,
+      cx,
+      cursorY,
+      cfg.maxTextWidth - 60,
+      cfg.horasUbicacion.fontSize,
+      cfg.horasUbicacion.lineHeight,
+      cfg.horasUbicacion.maxLines,
+      "600"
+    );
+
+    cursorY += horasLines * cfg.horasUbicacion.lineHeight + 16;
 
     // 6. Nota de credencial de aprobación
     ctx.fillStyle = cfg.notaCredencial.color;
     ctx.font = `500 ${cfg.notaCredencial.fontSize}px Inter, Arial, sans-serif`;
     ctx.fillText(
       "Este certificado viene acompañado con una Credencial de Aprobación.",
-      cfg.notaCredencial.x,
-      cfg.notaCredencial.y + extraOffset
+      cx,
+      cursorY
     );
+
+    cursorY += 34;
 
     // 7. Fecha en español
     ctx.fillStyle = cfg.fecha.color;
     ctx.font = `bold ${cfg.fecha.fontSize}px Inter, Arial, sans-serif`;
     ctx.fillText(
       `Fecha: ${formatLongDateES(data.fecha_emision_iso || data.emision)}.`,
-      cfg.fecha.x,
-      cfg.fecha.y + extraOffset
+      cx,
+      cursorY
     );
 
     // 8. Código QR + Código de Certificado (esquina superior derecha)
@@ -385,7 +434,7 @@
   }
 
   // ==========================================================================
-  // 5. RENDERIZADO DE CREDENCIAL / CARNÉ (420 x 660 px)
+  // 5. RENDERIZADO DE CREDENCIAL / CARNÉ VERTICAL (420 x 660 px)
   // ==========================================================================
   function renderCredentialOnCanvas(canvas, data) {
     if (!canvas) return;
@@ -459,7 +508,16 @@
     ctx.textAlign = "center";
 
     ctx.fillStyle = cfg.nombre.color;
-    drawFittedText(ctx, String(data.nombre || "").toUpperCase(), cfg.nombre.x, cfg.nombre.y, cfg.maxTextWidth, cfg.nombre.maxFont, cfg.nombre.minFont, "bold");
+    drawFittedText(
+      ctx,
+      String(data.nombre || "").toUpperCase(),
+      cfg.nombre.x,
+      cfg.nombre.y,
+      cfg.maxTextWidth,
+      cfg.nombre.maxFont,
+      cfg.nombre.minFont,
+      "bold"
+    );
 
     ctx.fillStyle = cfg.cedula.color;
     ctx.font = `bold ${cfg.cedula.fontSize}px Inter, Arial, sans-serif`;
@@ -472,11 +530,24 @@
     ctx.fillText(`CÓD. CREDENCIAL: ${credCode}`, cfg.codigoCred.x, cfg.codigoCred.y);
 
     ctx.fillStyle = cfg.formacion.color;
-    drawFittedText(ctx, data.formacion, cfg.formacion.x, cfg.formacion.y, cfg.maxTextWidth - 16, cfg.formacion.maxFont, cfg.formacion.minFont, "bold");
+    drawFittedText(
+      ctx,
+      data.formacion,
+      cfg.formacion.x,
+      cfg.formacion.y,
+      cfg.maxTextWidth - 16,
+      cfg.formacion.maxFont,
+      cfg.formacion.minFont,
+      "bold"
+    );
 
     ctx.fillStyle = cfg.fechas.color;
     ctx.font = `bold ${cfg.fechas.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText(`Emisión: ${data.emision}  |  Vence: ${data.vencimiento || "Permanente"}`, cfg.fechas.x, cfg.fechas.y);
+    ctx.fillText(
+      `Emisión: ${data.emision}  |  Vence: ${data.vencimiento || "Permanente"}`,
+      cfg.fechas.x,
+      cfg.fechas.y
+    );
 
     const qrUrl = CoftahCore.buildExpedienteUrl(data.hash, data.codigo);
     const qrCanvas = renderQrToHiddenCanvas(qrUrl);
@@ -494,12 +565,19 @@
   function drawLivePreviews(sampleData) {
     const certCanvas = document.getElementById("certificate-preview-canvas");
     const credCanvas = document.getElementById("credential-preview-canvas");
-    if (certCanvas) renderCertificateOnCanvas(certCanvas, sampleData);
-    if (credCanvas) renderCredentialOnCanvas(credCanvas, sampleData);
+    if (certCanvas) {
+      certCanvas.style.maxHeight = "520px";
+      certCanvas.style.width = "auto";
+      certCanvas.style.margin = "0 auto";
+      renderCertificateOnCanvas(certCanvas, sampleData);
+    }
+    if (credCanvas) {
+      renderCredentialOnCanvas(credCanvas, sampleData);
+    }
   }
 
   // ==========================================================================
-  // 6. EXPORTACIONES PDF CONSOLIDADO (HORIZONTAL) Y ZIP DE CREDENCIALES
+  // 6. EXPORTACIONES PDF CONSOLIDADO (VERTICAL) Y ZIP DE CREDENCIALES
   // ==========================================================================
   function yieldToBrowser() {
     return new Promise((resolve) => setTimeout(resolve, 0));
@@ -509,7 +587,7 @@
     const { jsPDF } = window.jspdf;
     const cfg = LAYOUT_CONFIG.cert;
     const pdf = new jsPDF({
-      orientation: "landscape",
+      orientation: "portrait",
       unit: "px",
       format: [cfg.width, cfg.height],
       compress: true
@@ -522,7 +600,7 @@
     for (let i = 0; i < rows.length; i++) {
       renderCertificateOnCanvas(offscreen, rows[i]);
       const imgData = offscreen.toDataURL("image/jpeg", 0.94);
-      if (i > 0) pdf.addPage([cfg.width, cfg.height], "landscape");
+      if (i > 0) pdf.addPage([cfg.width, cfg.height], "portrait");
       pdf.addImage(imgData, "JPEG", 0, 0, cfg.width, cfg.height);
       if (typeof onProgress === "function") onProgress(i + 1, rows.length);
       if ((i + 1) % 5 === 0) await yieldToBrowser();

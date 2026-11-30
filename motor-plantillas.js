@@ -2,6 +2,8 @@
  * ============================================================================
  * COFTAH ACREDITADOS - MOTOR DE PLANTILLAS, FONDOS Y EXPORTACIÓN PDF/ZIP
  * Archivo: motor-plantillas.js
+ * Calibrado a formato Carta Horizontal (1100 x 850 px) según CERTIFICADO.pdf
+ * Soporta: Código de Certificado, Código de Credencial, Ubicación y QR.
  * Requiere: coftah-core.js, QRious, jsPDF, JSZip
  * ============================================================================
  */
@@ -11,42 +13,54 @@
 
   const STORAGE_KEY_BG = "coftah_custom_backgrounds_v1";
   const STORAGE_KEY_OVERLAY = "coftah_clean_overlay_v1";
+  const DEFAULT_CERT_BG_SRC = "fondo-certificado.png";
+
+  const MONTHS_ES = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+  ];
 
   // ==========================================================================
-  // 1. CONFIGURACIÓN EDITABLE DE COORDENADAS Y DIMENSIONES
+  // 1. CONFIGURACIÓN EDITABLE DE COORDENADAS (CARTA HORIZONTAL 1100x850)
   // ==========================================================================
   const LAYOUT_CONFIG = {
     cert: {
-      width: 800,
-      height: 560,
-      maxTextWidth: 660,
-      nombre: { x: 400, y: 232, maxFont: 30, minFont: 18, color: "#062444" },
-      cedula: { x: 400, y: 260, fontSize: 16, color: "#0068A5" },
-      formacion: { x: 400, y: 340, maxFont: 22, minFont: 14, color: "#062444" },
-      detalles: { x: 400, y: 372, fontSize: 13, color: "#334155" },
-      qr: { x: 635, y: 390, size: 110 },
-      qrLabel: { x: 690, y: 512, fontSize: 9, color: "#062444" }
+      width: 1100,
+      height: 850,
+      maxTextWidth: 860,
+      nombre: { x: 550, y: 308, maxFont: 36, minFont: 22, color: "#062444" },
+      cedula: { x: 550, y: 346, fontSize: 21, color: "#062444" },
+      intro: { x: 550, y: 388, fontSize: 18, color: "#1E293B" },
+      formacion: { x: 550, y: 426, maxFont: 21, minFont: 15, lineHeight: 27, maxLines: 3, color: "#062444" },
+      horasUbicacion: { x: 550, y: 516, fontSize: 17, color: "#1E293B" },
+      notaCredencial: { x: 550, y: 548, fontSize: 15, color: "#334155" },
+      fecha: { x: 550, y: 582, fontSize: 17, color: "#062444" },
+      // Esquina superior derecha (zona libre sin tocar título, firmas ni logos)
+      qr: { x: 945, y: 44, size: 110 },
+      codigoCert: { x: 1000, y: 170, fontSize: 11, color: "#062444" }
     },
     cred: {
       width: 420,
       height: 660,
       maxTextWidth: 350,
-      badge: { x: 30, y: 168, width: 360, height: 36 },
-      nombre: { x: 210, y: 245, maxFont: 22, minFont: 14, color: "#062444" },
-      cedula: { x: 210, y: 272, fontSize: 16, color: "#0068A5" },
-      formacion: { x: 210, y: 336, maxFont: 14, minFont: 10, color: "#062444" },
-      fechas: { x: 210, y: 364, fontSize: 12, color: "#0F172A" },
-      qr: { x: 125, y: 395, size: 170 },
-      qrLabel: { x: 210, y: 585, fontSize: 12, color: "#062444" }
+      badge: { x: 30, y: 162, width: 360, height: 34 },
+      nombre: { x: 210, y: 234, maxFont: 21, minFont: 14, color: "#062444" },
+      cedula: { x: 210, y: 259, fontSize: 15, color: "#0068A5" },
+      codigoCred: { x: 210, y: 280, fontSize: 12, color: "#B45309" },
+      formacion: { x: 210, y: 334, maxFont: 14, minFont: 10, color: "#062444" },
+      fechas: { x: 210, y: 362, fontSize: 12, color: "#0F172A" },
+      qr: { x: 128, y: 394, size: 164 },
+      qrLabel: { x: 210, y: 578, fontSize: 11, color: "#062444" }
     }
   };
 
   // ==========================================================================
-  // 2. GESTIÓN DE FONDOS PERSONALIZADOS Y LOGO INSTITUCIONAL
+  // 2. GESTIÓN DE FONDOS PERSONALIZADOS, FONDO BASE Y LOGO
   // ==========================================================================
   let cleanOverlayMode = true;
   const customBackgroundDataUrls = {};
   const customBackgroundImages = {};
+  let defaultCertBgImg = null;
   let logoImageObj = null;
   let logoReady = false;
 
@@ -72,35 +86,33 @@
     });
   }
 
-  async function initInstitutionalLogo() {
-    if (!window.CoftahCore) return;
-    let img = await loadImageFromSrc(CoftahCore.getLogoPrimarySrc());
-    if (!img) {
-      img = await loadImageFromSrc(CoftahCore.getFallbackLogoUri());
+  async function initStaticAssets() {
+    if (window.CoftahCore) {
+      let img = await loadImageFromSrc(CoftahCore.getLogoPrimarySrc());
+      if (!img) img = await loadImageFromSrc(CoftahCore.getFallbackLogoUri());
+      logoImageObj = img;
+      logoReady = Boolean(img);
     }
-    logoImageObj = img;
-    logoReady = Boolean(img);
+    defaultCertBgImg = await loadImageFromSrc(DEFAULT_CERT_BG_SRC);
   }
 
   function persistBackgroundsToStorage() {
     try {
       window.localStorage.setItem(STORAGE_KEY_BG, JSON.stringify(customBackgroundDataUrls));
-    } catch (err) {
-      console.warn("[COFTAH TEMPLATES] Fondo activo solo en memoria (límite de almacenamiento local alcanzado).");
+    } catch (_) {
+      console.warn("[COFTAH TEMPLATES] Fondo activo solo en memoria.");
     }
   }
 
   async function restoreStateFromStorage() {
     try {
       const savedOverlay = window.localStorage.getItem(STORAGE_KEY_OVERLAY);
-      if (savedOverlay !== null) {
-        cleanOverlayMode = savedOverlay === "true";
-      }
+      if (savedOverlay !== null) cleanOverlayMode = savedOverlay === "true";
+
       const savedBgs = window.localStorage.getItem(STORAGE_KEY_BG);
       if (savedBgs) {
         const parsed = JSON.parse(savedBgs);
-        const entries = Object.entries(parsed || {});
-        for (const [key, dataUrl] of entries) {
+        for (const [key, dataUrl] of Object.entries(parsed || {})) {
           if (typeof dataUrl === "string" && dataUrl.startsWith("data:image/")) {
             customBackgroundDataUrls[key] = dataUrl;
             const img = await loadImageFromSrc(dataUrl);
@@ -108,18 +120,14 @@
           }
         }
       }
-    } catch (err) {
-      console.warn("[COFTAH TEMPLATES] No se pudieron restaurar fondos previos:", err);
-    }
+    } catch (_) {}
   }
 
   async function setCustomBackground(role, docType, dataUrl) {
     const key = makeBgKey(role, docType);
     customBackgroundDataUrls[key] = dataUrl;
     const img = await loadImageFromSrc(dataUrl);
-    if (img) {
-      customBackgroundImages[key] = img;
-    }
+    if (img) customBackgroundImages[key] = img;
     persistBackgroundsToStorage();
     return Boolean(img);
   }
@@ -132,13 +140,14 @@
   }
 
   function hasCustomBackground(role, docType) {
-    const key = makeBgKey(role, docType);
-    return Boolean(customBackgroundImages[key]);
+    return Boolean(customBackgroundImages[makeBgKey(role, docType)]);
   }
 
   function getCustomBackgroundImage(role, docType) {
-    const key = makeBgKey(role, docType);
-    return customBackgroundImages[key] || null;
+    const custom = customBackgroundImages[makeBgKey(role, docType)];
+    if (custom) return custom;
+    if (docType === "cert" && defaultCertBgImg) return defaultCertBgImg;
+    return null;
   }
 
   function setCleanOverlayMode(enabled) {
@@ -153,32 +162,40 @@
   }
 
   // ==========================================================================
-  // 3. HELPERS GRÁFICOS (TEMAS POR PERFIL, AUTO-AJUSTE DE TEXTO Y QR)
+  // 3. HELPERS GRÁFICOS Y DE FORMATO
   // ==========================================================================
   function getRoleTheme(perfil) {
     const p = String(perfil || "").toLowerCase();
-    if (p.includes("supervisor")) {
-      return { primary: "#062444", accent: "#F7B500", badge: "SUPERVISOR ACREDITADO" };
-    }
-    if (p.includes("h2s") || p.includes("especialista")) {
-      return { primary: "#004E7C", accent: "#F59E0B", badge: "ESPECIALISTA H2S / SHA" };
-    }
-    if (p.includes("general") || p.includes("admin")) {
-      return { primary: "#1E3A8A", accent: "#38BDF8", badge: "PERSONAL ACREDITADO" };
-    }
+    if (p.includes("supervisor")) return { primary: "#062444", accent: "#F7B500", badge: "SUPERVISOR ACREDITADO" };
+    if (p.includes("h2s") || p.includes("especialista")) return { primary: "#004E7C", accent: "#F59E0B", badge: "ESPECIALISTA H2S / SHA" };
+    if (p.includes("general") || p.includes("admin")) return { primary: "#1E3A8A", accent: "#38BDF8", badge: "PERSONAL ACREDITADO" };
     return { primary: "#0068A5", accent: "#F7B500", badge: "OPERADOR CERTIFICADO" };
+  }
+
+  function formatCedulaVisual(cedulaRaw) {
+    const clean = String(cedulaRaw || "").trim().toUpperCase();
+    const match = clean.match(/^([VEJP])[-.\s]*(\d+)$/);
+    if (!match) return clean;
+    const digits = match[2].replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+    return `${match[1]}.-${digits}`;
+  }
+
+  function formatLongDateES(dateVal) {
+    const d = window.CoftahCore ? CoftahCore.parseFlexibleDate(dateVal) : null;
+    if (!d) return String(dateVal || "");
+    const day = String(d.getDate()).padStart(2, "0");
+    const month = MONTHS_ES[d.getMonth()] || "";
+    return `${day} de ${month} de ${d.getFullYear()}`;
   }
 
   function drawFittedText(ctx, text, x, y, maxWidth, maxFontSize, minFontSize, weight = "bold") {
     const safeText = String(text || "");
     let size = maxFontSize;
     ctx.font = `${weight} ${size}px Inter, Arial, sans-serif`;
-
     while (ctx.measureText(safeText).width > maxWidth && size > minFontSize) {
       size -= 1;
       ctx.font = `${weight} ${size}px Inter, Arial, sans-serif`;
     }
-
     let finalText = safeText;
     if (ctx.measureText(finalText).width > maxWidth) {
       while (finalText.length > 3 && ctx.measureText(finalText + "…").width > maxWidth) {
@@ -186,14 +203,41 @@
       }
       finalText += "…";
     }
-
     ctx.fillText(finalText, x, y);
+  }
+
+  function drawWrappedText(ctx, text, x, startY, maxWidth, fontSize, lineHeight, maxLines, weight = "bold") {
+    ctx.font = `${weight} ${fontSize}px Inter, Arial, sans-serif`;
+    const words = String(text || "").split(/\s+/);
+    const lines = [];
+    let currentLine = "";
+
+    for (let i = 0; i < words.length; i++) {
+      const testLine = currentLine ? `${currentLine} ${words[i]}` : words[i];
+      if (ctx.measureText(testLine).width > maxWidth && currentLine) {
+        lines.push(currentLine);
+        currentLine = words[i];
+        if (lines.length === maxLines - 1) {
+          const rest = words.slice(i).join(" ");
+          lines.push(rest);
+          currentLine = "";
+          break;
+        }
+      } else {
+        currentLine = testLine;
+      }
+    }
+    if (currentLine) lines.push(currentLine);
+
+    lines.slice(0, maxLines).forEach((line, idx) => {
+      drawFittedText(ctx, line, x, startY + idx * lineHeight, maxWidth, fontSize, Math.max(12, fontSize - 4), weight);
+    });
+    return lines.length;
   }
 
   function renderQrToHiddenCanvas(urlText) {
     const qrCanvas = document.getElementById("hidden-qr-canvas");
     if (!qrCanvas || !window.QRious) return null;
-
     new window.QRious({
       element: qrCanvas,
       value: urlText,
@@ -206,88 +250,56 @@
   }
 
   // ==========================================================================
-  // 4. RENDERIZADO DE CERTIFICADO (800 x 560 px)
+  // 4. RENDERIZADO DE CERTIFICADO HORIZONTAL (1100 x 850 px)
   // ==========================================================================
   function renderCertificateOnCanvas(canvas, data) {
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
     const cfg = LAYOUT_CONFIG.cert;
-    const W = canvas.width;
-    const H = canvas.height;
+    if (canvas.width !== cfg.width) canvas.width = cfg.width;
+    if (canvas.height !== cfg.height) canvas.height = cfg.height;
+
+    const ctx = canvas.getContext("2d");
+    const W = cfg.width;
+    const H = cfg.height;
     const theme = getRoleTheme(data.perfil);
-    const customBg = getCustomBackgroundImage(data.perfil, "cert");
-    const useCleanOverlay = Boolean(customBg && cleanOverlayMode);
+    const activeBg = getCustomBackgroundImage(data.perfil, "cert");
+    const useCleanOverlay = Boolean(activeBg && cleanOverlayMode);
 
     ctx.clearRect(0, 0, W, H);
 
-    if (customBg) {
-      ctx.drawImage(customBg, 0, 0, W, H);
+    if (activeBg) {
+      ctx.drawImage(activeBg, 0, 0, W, H);
     } else {
       ctx.fillStyle = "#FFFFFF";
       ctx.fillRect(0, 0, W, H);
     }
 
+    // Marco base de respaldo solo si aún no se subió fondo-certificado.png
     if (!useCleanOverlay) {
       ctx.fillStyle = "#062444";
-      ctx.fillRect(0, 0, W, 26);
+      ctx.fillRect(0, 0, W, 28);
       ctx.fillStyle = theme.accent;
-      ctx.fillRect(0, 26, W, 8);
-
+      ctx.fillRect(0, 28, W, 8);
       ctx.strokeStyle = "#0068A5";
       ctx.lineWidth = 3;
-      ctx.strokeRect(24, 48, W - 48, H - 72);
-
-      ctx.strokeStyle = "#F7B500";
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(30, 54, W - 60, H - 84);
-
-      if (logoReady && logoImageObj) {
-        ctx.drawImage(logoImageObj, 50, 70, 85, 85);
-      }
+      ctx.strokeRect(28, 52, W - 56, H - 84);
+      if (logoReady && logoImageObj) ctx.drawImage(logoImageObj, 60, 75, 95, 95);
 
       ctx.textAlign = "center";
       ctx.fillStyle = "#062444";
-      ctx.font = "bold 24px Inter, Arial, sans-serif";
-      ctx.fillText("COFTAH ACREDITADOS", W / 2, 95);
-
-      ctx.fillStyle = "#0068A5";
-      ctx.font = "bold 12px Inter, Arial, sans-serif";
-      ctx.fillText("CENTRO DE FORMACIÓN TÉCNICA Y CERTIFICACIÓN DE COMPETENCIAS", W / 2, 116);
-
-      ctx.fillStyle = theme.primary;
-      ctx.fillRect(W / 2 - 110, 130, 220, 24);
-      ctx.fillStyle = "#FFFFFF";
-      ctx.font = "bold 11px Inter, Arial, sans-serif";
-      ctx.fillText(theme.badge, W / 2, 146);
-
+      ctx.font = "bold 36px Inter, Arial, sans-serif";
+      ctx.fillText("CERTIFICADO", W / 2, 130);
+      ctx.font = "600 22px Inter, Arial, sans-serif";
+      ctx.fillText("de Asistencia", W / 2, 165);
       ctx.fillStyle = "#475569";
-      ctx.font = "14px Inter, Arial, sans-serif";
-      ctx.fillText("Otorga el presente Certificado Oficial a:", W / 2, 190);
-
-      ctx.fillStyle = "#F7B500";
-      ctx.fillRect(W / 2 - 160, 274, 320, 3);
-
-      ctx.fillStyle = "#475569";
-      ctx.font = "14px Inter, Arial, sans-serif";
-      ctx.fillText("Por haber aprobado satisfactoriamente la formación en:", W / 2, 305);
-
-      ctx.strokeStyle = "#94A3B8";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(110, H - 85);
-      ctx.lineTo(290, H - 85);
-      ctx.moveTo(350, H - 85);
-      ctx.lineTo(530, H - 85);
-      ctx.stroke();
-
-      ctx.fillStyle = "#062444";
-      ctx.font = "bold 12px Inter, Arial, sans-serif";
-      ctx.fillText("Dirección Académica COFTAH", 200, H - 67);
-      ctx.fillText("Gerencia de Certificación SHA", 440, H - 67);
+      ctx.font = "18px Inter, Arial, sans-serif";
+      ctx.fillText("Orgullosamente entregado a:", W / 2, 235);
     }
 
+    // --- BLOQUE CENTRAL DINÁMICO (CALIBRADO AL FORMATO LLENO) ---
     ctx.textAlign = "center";
 
+    // 1. Nombre completo en mayúsculas
     ctx.fillStyle = cfg.nombre.color;
     drawFittedText(
       ctx,
@@ -300,43 +312,76 @@
       "bold"
     );
 
+    // 2. Cédula formateada (C.I: V.-16.251.498)
     ctx.fillStyle = cfg.cedula.color;
     ctx.font = `bold ${cfg.cedula.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText(`Documento de Identidad: ${data.cedula}`, cfg.cedula.x, cfg.cedula.y);
+    ctx.fillText(`C.I: ${formatCedulaVisual(data.cedula)}`, cfg.cedula.x, cfg.cedula.y);
 
+    // 3. Frase introductoria
+    ctx.fillStyle = cfg.intro.color;
+    ctx.font = `500 ${cfg.intro.fontSize}px Inter, Arial, sans-serif`;
+    ctx.fillText("Por haber culminado la Acción de Formación", cfg.intro.x, cfg.intro.y);
+
+    // 4. Nombre de la formación entre comillas (multilínea automático)
     ctx.fillStyle = cfg.formacion.color;
-    drawFittedText(
+    const quotedCourse = `"${String(data.formacion || "").trim().toUpperCase()}"`;
+    const linesUsed = drawWrappedText(
       ctx,
-      data.formacion,
+      quotedCourse,
       cfg.formacion.x,
       cfg.formacion.y,
       cfg.maxTextWidth,
       cfg.formacion.maxFont,
-      cfg.formacion.minFont,
+      cfg.formacion.lineHeight,
+      cfg.formacion.maxLines,
       "bold"
     );
 
-    ctx.fillStyle = cfg.detalles.color;
-    ctx.font = `600 ${cfg.detalles.fontSize}px Inter, Arial, sans-serif`;
+    const extraOffset = Math.max(0, linesUsed - 2) * 16;
+
+    // 5. Horas y ubicación
+    const horasStr = String(data.horas || 8).padStart(2, "0");
+    const ubicacionStr = String(data.ubicacion || "").trim();
+    const horasLine = ubicacionStr
+      ? `(${horasStr} horas) en la ciudad de ${ubicacionStr}.`
+      : `(${horasStr} horas académicas).`;
+    ctx.fillStyle = cfg.horasUbicacion.color;
+    drawFittedText(ctx, horasLine, cfg.horasUbicacion.x, cfg.horasUbicacion.y + extraOffset, cfg.maxTextWidth, cfg.horasUbicacion.fontSize, 13, "600");
+
+    // 6. Nota de credencial de aprobación
+    ctx.fillStyle = cfg.notaCredencial.color;
+    ctx.font = `500 ${cfg.notaCredencial.fontSize}px Inter, Arial, sans-serif`;
     ctx.fillText(
-      `Intensidad: ${data.horas} Horas Académicas   |   Emisión: ${data.emision}   |   Vencimiento: ${
-        data.vencimiento || "Permanente"
-      }`,
-      cfg.detalles.x,
-      cfg.detalles.y
+      "Este certificado viene acompañado con una Credencial de Aprobación.",
+      cfg.notaCredencial.x,
+      cfg.notaCredencial.y + extraOffset
     );
 
-    const qrUrl = CoftahCore.buildExpedienteUrl(data.hash, data.codigo);
+    // 7. Fecha en español
+    ctx.fillStyle = cfg.fecha.color;
+    ctx.font = `bold ${cfg.fecha.fontSize}px Inter, Arial, sans-serif`;
+    ctx.fillText(
+      `Fecha: ${formatLongDateES(data.fecha_emision_iso || data.emision)}.`,
+      cfg.fecha.x,
+      cfg.fecha.y + extraOffset
+    );
+
+    // 8. Código QR + Código de Certificado (esquina superior derecha)
+    const certCode = data.codigo || "CERT-PENDIENTE";
+    const qrUrl = CoftahCore.buildExpedienteUrl(data.hash, certCode);
     const qrCanvas = renderQrToHiddenCanvas(qrUrl);
     if (qrCanvas) {
       ctx.fillStyle = "#FFFFFF";
-      ctx.fillRect(cfg.qr.x - 4, cfg.qr.y - 4, cfg.qr.size + 8, cfg.qr.size + 8);
+      ctx.fillRect(cfg.qr.x - 5, cfg.qr.y - 5, cfg.qr.size + 10, cfg.qr.size + 10);
+      ctx.strokeStyle = "#CBD5E1";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cfg.qr.x - 5, cfg.qr.y - 5, cfg.qr.size + 10, cfg.qr.size + 10);
       ctx.drawImage(qrCanvas, cfg.qr.x, cfg.qr.y, cfg.qr.size, cfg.qr.size);
     }
 
-    ctx.fillStyle = cfg.qrLabel.color;
-    ctx.font = `bold ${cfg.qrLabel.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText(`EXPEDIENTE: ${data.hash}`, cfg.qrLabel.x, cfg.qrLabel.y);
+    ctx.fillStyle = cfg.codigoCert.color;
+    ctx.font = `bold ${cfg.codigoCert.fontSize}px Inter, Arial, sans-serif`;
+    ctx.fillText(`CÓD: ${certCode}`, cfg.codigoCert.x, cfg.codigoCert.y);
   }
 
   // ==========================================================================
@@ -344,8 +389,8 @@
   // ==========================================================================
   function renderCredentialOnCanvas(canvas, data) {
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
     const cfg = LAYOUT_CONFIG.cred;
+    const ctx = canvas.getContext("2d");
     const W = canvas.width;
     const H = canvas.height;
     const theme = getRoleTheme(data.perfil);
@@ -353,7 +398,6 @@
     const useCleanOverlay = Boolean(customBg && cleanOverlayMode);
 
     ctx.clearRect(0, 0, W, H);
-
     if (customBg) {
       ctx.drawImage(customBg, 0, 0, W, H);
     } else {
@@ -363,42 +407,39 @@
 
     if (!useCleanOverlay) {
       ctx.fillStyle = "#062444";
-      ctx.fillRect(0, 0, W, 135);
-
+      ctx.fillRect(0, 0, W, 132);
       ctx.fillStyle = "#F7B500";
-      ctx.fillRect(0, 135, W, 12);
+      ctx.fillRect(0, 132, W, 10);
 
       ctx.fillStyle = "#FFFFFF";
       ctx.beginPath();
-      ctx.arc(70, 68, 42, 0, Math.PI * 2);
+      ctx.arc(70, 66, 40, 0, Math.PI * 2);
       ctx.fill();
-      if (logoReady && logoImageObj) {
-        ctx.drawImage(logoImageObj, 35, 33, 70, 70);
-      }
+      if (logoReady && logoImageObj) ctx.drawImage(logoImageObj, 36, 32, 68, 68);
 
       ctx.textAlign = "left";
       ctx.fillStyle = "#FFFFFF";
       ctx.font = "bold 22px Inter, Arial, sans-serif";
-      ctx.fillText("COFTAH", 128, 62);
+      ctx.fillText("COFTAH", 126, 60);
       ctx.fillStyle = "#F7B500";
       ctx.font = "bold 18px Inter, Arial, sans-serif";
-      ctx.fillText("ACREDITADOS", 128, 86);
+      ctx.fillText("ACREDITADOS", 126, 84);
       ctx.fillStyle = "#E0F2FE";
       ctx.font = "11px Inter, Arial, sans-serif";
-      ctx.fillText("CREDENCIAL OFICIAL DE COMPETENCIA", 128, 106);
+      ctx.fillText("CREDENCIAL DE APROBACIÓN", 126, 104);
 
       ctx.fillStyle = theme.primary;
       ctx.fillRect(cfg.badge.x, cfg.badge.y, cfg.badge.width, cfg.badge.height);
       ctx.fillStyle = "#FFFFFF";
       ctx.textAlign = "center";
-      ctx.font = "bold 15px Inter, Arial, sans-serif";
-      ctx.fillText(theme.badge, W / 2, cfg.badge.y + 23);
+      ctx.font = "bold 14px Inter, Arial, sans-serif";
+      ctx.fillText(theme.badge, W / 2, cfg.badge.y + 22);
 
       ctx.fillStyle = "#F4F7FB";
-      ctx.fillRect(30, 292, W - 60, 88);
+      ctx.fillRect(30, 294, W - 60, 86);
       ctx.strokeStyle = "#CBD5E1";
       ctx.lineWidth = 1;
-      ctx.strokeRect(30, 292, W - 60, 88);
+      ctx.strokeRect(30, 294, W - 60, 86);
 
       ctx.fillStyle = "#64748B";
       ctx.font = "bold 10px Inter, Arial, sans-serif";
@@ -406,7 +447,7 @@
 
       ctx.fillStyle = "#64748B";
       ctx.font = "10px Inter, Arial, sans-serif";
-      ctx.fillText("Escanee el QR para ver todas las formaciones y vigencia en vivo", W / 2, 604);
+      ctx.fillText("Escanee el QR para verificar historial y vigencia en vivo", W / 2, 600);
 
       ctx.fillStyle = "#062444";
       ctx.fillRect(0, H - 32, W, 32);
@@ -418,40 +459,24 @@
     ctx.textAlign = "center";
 
     ctx.fillStyle = cfg.nombre.color;
-    drawFittedText(
-      ctx,
-      data.nombre,
-      cfg.nombre.x,
-      cfg.nombre.y,
-      cfg.maxTextWidth,
-      cfg.nombre.maxFont,
-      cfg.nombre.minFont,
-      "bold"
-    );
+    drawFittedText(ctx, String(data.nombre || "").toUpperCase(), cfg.nombre.x, cfg.nombre.y, cfg.maxTextWidth, cfg.nombre.maxFont, cfg.nombre.minFont, "bold");
 
     ctx.fillStyle = cfg.cedula.color;
     ctx.font = `bold ${cfg.cedula.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText(`C.I.: ${data.cedula}`, cfg.cedula.x, cfg.cedula.y);
+    ctx.fillText(`C.I.: ${formatCedulaVisual(data.cedula)}`, cfg.cedula.x, cfg.cedula.y);
+
+    // Código de Credencial dedicado
+    const credCode = data.codigo_credencial || data.codigo || "CRED-PENDIENTE";
+    ctx.fillStyle = cfg.codigoCred.color;
+    ctx.font = `bold ${cfg.codigoCred.fontSize}px Inter, Arial, sans-serif`;
+    ctx.fillText(`CÓD. CREDENCIAL: ${credCode}`, cfg.codigoCred.x, cfg.codigoCred.y);
 
     ctx.fillStyle = cfg.formacion.color;
-    drawFittedText(
-      ctx,
-      data.formacion,
-      cfg.formacion.x,
-      cfg.formacion.y,
-      cfg.maxTextWidth - 16,
-      cfg.formacion.maxFont,
-      cfg.formacion.minFont,
-      "bold"
-    );
+    drawFittedText(ctx, data.formacion, cfg.formacion.x, cfg.formacion.y, cfg.maxTextWidth - 16, cfg.formacion.maxFont, cfg.formacion.minFont, "bold");
 
     ctx.fillStyle = cfg.fechas.color;
     ctx.font = `bold ${cfg.fechas.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText(
-      `Emisión: ${data.emision}  |  Vence: ${data.vencimiento || "Permanente"}`,
-      cfg.fechas.x,
-      cfg.fechas.y
-    );
+    ctx.fillText(`Emisión: ${data.emision}  |  Vence: ${data.vencimiento || "Permanente"}`, cfg.fechas.x, cfg.fechas.y);
 
     const qrUrl = CoftahCore.buildExpedienteUrl(data.hash, data.codigo);
     const qrCanvas = renderQrToHiddenCanvas(qrUrl);
@@ -463,7 +488,7 @@
 
     ctx.fillStyle = cfg.qrLabel.color;
     ctx.font = `bold ${cfg.qrLabel.fontSize}px Inter, Arial, sans-serif`;
-    ctx.fillText(`EXPEDIENTE QR: ${data.hash}`, cfg.qrLabel.x, cfg.qrLabel.y);
+    ctx.fillText(`EXPEDIENTE: ${data.hash}`, cfg.qrLabel.x, cfg.qrLabel.y);
   }
 
   function drawLivePreviews(sampleData) {
@@ -474,7 +499,7 @@
   }
 
   // ==========================================================================
-  // 6. EXPORTACIÓN 1: TODOS LOS CERTIFICADOS EN UN SOLO PDF CONSOLIDADO
+  // 6. EXPORTACIONES PDF CONSOLIDADO (HORIZONTAL) Y ZIP DE CREDENCIALES
   // ==========================================================================
   function yieldToBrowser() {
     return new Promise((resolve) => setTimeout(resolve, 0));
@@ -497,27 +522,16 @@
     for (let i = 0; i < rows.length; i++) {
       renderCertificateOnCanvas(offscreen, rows[i]);
       const imgData = offscreen.toDataURL("image/jpeg", 0.94);
-
-      if (i > 0) {
-        pdf.addPage([cfg.width, cfg.height], "landscape");
-      }
+      if (i > 0) pdf.addPage([cfg.width, cfg.height], "landscape");
       pdf.addImage(imgData, "JPEG", 0, 0, cfg.width, cfg.height);
-
-      if (typeof onProgress === "function") {
-        onProgress(i + 1, rows.length);
-      }
-      if ((i + 1) % 5 === 0) {
-        await yieldToBrowser();
-      }
+      if (typeof onProgress === "function") onProgress(i + 1, rows.length);
+      if ((i + 1) % 5 === 0) await yieldToBrowser();
     }
 
     const stamp = new Date().toISOString().slice(0, 10);
     pdf.save(`COFTAH_Certificados_Consolidados_${stamp}.pdf`);
   }
 
-  // ==========================================================================
-  // 7. EXPORTACIÓN 2: CREDENCIALES INDIVIDUALES SEPARADAS EN UN ARCHIVO .ZIP
-  // ==========================================================================
   function sanitizeFileNamePart(str) {
     return String(str || "")
       .normalize("NFD")
@@ -530,11 +544,9 @@
     const zip = new window.JSZip();
     const { jsPDF } = window.jspdf;
     const cfg = LAYOUT_CONFIG.cred;
-
     const offscreen = document.createElement("canvas");
     offscreen.width = cfg.width;
     offscreen.height = cfg.height;
-
     const usedNames = new Map();
 
     for (let i = 0; i < rows.length; i++) {
@@ -549,25 +561,18 @@
         compress: true
       });
       singlePdf.addImage(imgData, "JPEG", 0, 0, cfg.width, cfg.height);
-      const pdfBuffer = singlePdf.output("arraybuffer");
 
       const safeCedula = sanitizeFileNamePart(row.cedula);
       const safeName = sanitizeFileNamePart(row.nombre);
-      const safeRole = sanitizeFileNamePart(row.perfil);
-      const baseKey = `Credencial_${safeCedula}_${safeName}_${safeRole}`;
-
+      const safeCred = sanitizeFileNamePart(row.codigo_credencial || row.perfil);
+      const baseKey = `Credencial_${safeCedula}_${safeName}_${safeCred}`;
       const count = (usedNames.get(baseKey) || 0) + 1;
       usedNames.set(baseKey, count);
       const fileName = count === 1 ? `${baseKey}.pdf` : `${baseKey}_${count}.pdf`;
 
-      zip.file(fileName, pdfBuffer);
-
-      if (typeof onProgress === "function") {
-        onProgress(i + 1, rows.length);
-      }
-      if ((i + 1) % 5 === 0) {
-        await yieldToBrowser();
-      }
+      zip.file(fileName, singlePdf.output("arraybuffer"));
+      if (typeof onProgress === "function") onProgress(i + 1, rows.length);
+      if ((i + 1) % 5 === 0) await yieldToBrowser();
     }
 
     const blob = await zip.generateAsync({ type: "blob" });
@@ -583,12 +588,9 @@
   }
 
   window.addEventListener("DOMContentLoaded", async () => {
-    await Promise.all([initInstitutionalLogo(), restoreStateFromStorage()]);
-
+    await Promise.all([initStaticAssets(), restoreStateFromStorage()]);
     const roleSelect = document.getElementById("bg-editor-role");
-    if (roleSelect) {
-      roleSelect.dispatchEvent(new Event("change"));
-    }
+    if (roleSelect) roleSelect.dispatchEvent(new Event("change"));
   });
 
   window.CoftahTemplates = {

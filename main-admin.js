@@ -1,13 +1,14 @@
 /**
  * ============================================================================
- * COFTAH ACREDITADOS - LOGIN, PANEL ADMINISTRADOR Y GUARDIA SUPER ADMIN
+ * COFTAH ACREDITADOS - LOGIN, PANEL ADMINISTRADOR Y CONTROL MAESTRO ROOT
  * Archivo: main-admin.js
  * Páginas gestionadas:
  *   - login.html           -> Autenticación y redirección por rol / ?next=
  *   - admin.html           -> Carga masiva Excel (10 cols), vista previa
  *                             horizontal (1100x850), selector de esquina QR
  *                             y exportación PDF/ZIP
- *   - control-maestro.html -> Validación de sesión y rol superadmin_dev
+ *   - control-maestro.html -> Puerta integrada superadmin_dev, estado en vivo
+ *                             y controles Kill Switch (/api/control)
  * Requiere: coftah-core.js (y motor-plantillas.js + XLSX en admin.html)
  * ============================================================================
  */
@@ -22,6 +23,14 @@
   let parsedRows = [];
   let savedRows = [];
   let activePreviewIndex = 0;
+
+  let currentControlState = {
+    estado: "ONLINE",
+    titulo_bloqueo: "Plataforma Temporalmente Suspendida",
+    codigo_error: "SYS_DEV_LOCK_503",
+    mensaje_bloqueo: "",
+    actualizado_en: ""
+  };
 
   // ==========================================================================
   // 1. UTILIDADES DE INTERFAZ, RED Y SESIÓN
@@ -214,6 +223,12 @@
   }
 
   function refreshIconsSafe() {
+    if (window.lucide && typeof window.lucide.createIcons === "function") {
+      try {
+        window.lucide.createIcons();
+        return;
+      } catch (_) {}
+    }
     if (window.CoftahCore && typeof CoftahCore.refreshIcons === "function") {
       CoftahCore.refreshIcons();
     }
@@ -584,75 +599,445 @@
   }
 
   // ==========================================================================
-  // 4. PÁGINA DE CONTROL MAESTRO (control-maestro.html)
+  // 4. CONTROL MAESTRO DEL DESARROLLADOR (control-maestro.html)
   // ==========================================================================
-  async function initControlMaestroPage() {
+  function showDevError(message) {
+    const box = $("dev-error-box");
+    const txt = $("dev-error-text");
+    if (txt) txt.textContent = message;
+    if (box) box.classList.remove("hidden");
+  }
+
+  function clearDevError() {
+    const box = $("dev-error-box");
+    if (box) box.classList.add("hidden");
+  }
+
+  function showDevFeedback(type, message) {
+    const box = $("dev-feedback-box");
+    const txt = $("dev-feedback-text");
+    if (!box) {
+      if (type === "error") console.error("[COFTAH CONTROL]", message);
+      return;
+    }
+
+    if (txt) {
+      txt.textContent = message;
+    } else {
+      box.textContent = message;
+    }
+
+    box.classList.remove(
+      "hidden",
+      "bg-emerald-50",
+      "text-emerald-800",
+      "border-emerald-200",
+      "bg-red-50",
+      "text-red-700",
+      "border-red-200",
+      "bg-amber-50",
+      "text-amber-900",
+      "border-amber-200"
+    );
+
+    if (type === "success") {
+      box.classList.add("bg-emerald-50", "text-emerald-800", "border-emerald-200");
+    } else if (type === "error") {
+      box.classList.add("bg-red-50", "text-red-700", "border-red-200");
+    } else {
+      box.classList.add("bg-amber-50", "text-amber-900", "border-amber-200");
+    }
+  }
+
+  function formatTimestampES(rawDate) {
+    if (!rawDate) return "—";
+    const d = new Date(rawDate);
+    if (Number.isNaN(d.getTime())) return String(rawDate);
     try {
-      if (!isLocalFile()) {
-        const token = readAuthToken();
-        if (!token) {
-          window.location.replace("login.html?next=control-maestro.html");
-          return;
-        }
+      return d.toLocaleString("es-VE", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      });
+    } catch (_) {
+      return d.toLocaleString();
+    }
+  }
 
-        const check = await validateSessionOnServer(token);
+  function applySystemStatusToUi(cfg, populateInputs = true) {
+    const safeCfg = cfg && typeof cfg === "object" ? cfg : {};
+    const estado = String(safeCfg.estado || "ONLINE").toUpperCase();
+    const isOnline = estado === "ONLINE";
 
-        if (check.status === "invalid" || check.status === "missing") {
-          clearAuthSession();
-          window.location.replace("login.html?next=control-maestro.html");
-          return;
-        }
+    currentControlState = {
+      estado,
+      titulo_bloqueo: safeCfg.titulo_bloqueo || currentControlState.titulo_bloqueo,
+      codigo_error: safeCfg.codigo_error || currentControlState.codigo_error,
+      mensaje_bloqueo: safeCfg.mensaje_bloqueo || currentControlState.mensaje_bloqueo,
+      actualizado_en: safeCfg.actualizado_en || currentControlState.actualizado_en
+    };
 
-        if (check.status === "error") {
-          showBlockingNotice(
-            "No se pudo verificar la sesión",
-            check.error || "Error consultando /api/auth.",
-            [
-              { label: "Reintentar", action: () => window.location.reload() },
-              { label: "Ir al Login", href: "login.html?next=control-maestro.html" }
-            ]
-          );
-          return;
-        }
+    const pill = $("system-status-pill");
+    if (pill) {
+      pill.className = isOnline
+        ? "ml-1 px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-emerald-100 text-emerald-700 flex items-center gap-1"
+        : "ml-1 px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-red-100 text-red-700 flex items-center gap-1";
+      pill.innerHTML = isOnline
+        ? '<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ONLINE'
+        : '<span class="w-2 h-2 rounded-full bg-red-500"></span> OFFLINE';
+    }
 
-        if (!check.user || check.user.rol !== "superadmin_dev") {
-          showBlockingNotice(
-            "Acceso denegado — Rol insuficiente",
-            `La cuenta ${check.user ? check.user.email : ""} no tiene rol superadmin_dev para usar Control Maestro.`,
-            [
-              { label: "Ir al Panel Administrador", href: "admin.html" },
-              {
-                label: "Cambiar de cuenta",
-                action: () => {
-                  clearAuthSession();
-                  window.location.replace("login.html?next=control-maestro.html");
-                }
-              }
-            ]
-          );
-          return;
-        }
+    const badge = $("dev-lock-badge");
+    if (badge) {
+      badge.className = isOnline
+        ? "self-start sm:self-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 shrink-0"
+        : "self-start sm:self-center px-3 py-1 rounded-full text-xs font-bold bg-red-500/20 text-red-300 border border-red-400/40 shrink-0";
+      badge.textContent = isOnline ? "ONLINE — ACTIVO" : "OFFLINE — APAGADO";
+    }
 
-        setText("admin-user-email", check.user.email || "");
-        setText("admin-user-role", check.user.rol || "superadmin_dev");
+    setText("dev-last-updated", `Última actualización: ${formatTimestampES(safeCfg.actualizado_en)}`);
+
+    if (populateInputs) {
+      const titleInput = $("dev-custom-title");
+      const codeInput = $("dev-custom-code");
+      const msgInput = $("dev-custom-msg");
+      if (titleInput && safeCfg.titulo_bloqueo) titleInput.value = safeCfg.titulo_bloqueo;
+      if (codeInput && safeCfg.codigo_error) codeInput.value = safeCfg.codigo_error;
+      if (msgInput && safeCfg.mensaje_bloqueo) msgInput.value = safeCfg.mensaje_bloqueo;
+    }
+  }
+
+  function applyStatusErrorToUi() {
+    const pill = $("system-status-pill");
+    if (pill) {
+      pill.className =
+        "ml-1 px-2.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-100 text-amber-800 flex items-center gap-1";
+      pill.innerHTML = '<span class="w-2 h-2 rounded-full bg-amber-500"></span> SIN RESPUESTA';
+    }
+    const badge = $("dev-lock-badge");
+    if (badge) {
+      badge.className =
+        "self-start sm:self-center px-3 py-1 rounded-full text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40 shrink-0";
+      badge.textContent = "ERROR DE CONEXIÓN";
+    }
+  }
+
+  async function loadControlStatusFromServer(populateInputs = true) {
+    try {
+      const res = await fetchWithTimeout(
+        "/api/status",
+        { method: "GET", cache: "no-store" },
+        10000
+      );
+      const data = res.data || {};
+      const cfg = data.config && typeof data.config === "object" ? data.config : data;
+
+      if (cfg && (cfg.estado || cfg.codigo_error || cfg.titulo_bloqueo)) {
+        applySystemStatusToUi(cfg, populateInputs);
+        return cfg;
       }
 
-      const lockScreen = $("global-lock-screen");
-      if (lockScreen) lockScreen.classList.add("hidden");
+      if (!res.ok) {
+        applyStatusErrorToUi();
+        return null;
+      }
 
-      revealAppWrapper();
-      refreshIconsSafe();
-    } catch (err) {
-      console.error("[COFTAH CONTROL] Error de inicialización:", err);
-      showBlockingNotice(
-        "Error cargando Control Maestro",
-        err && err.message ? err.message : "Ocurrió un fallo inesperado al iniciar la vista.",
-        [
-          { label: "Reintentar", action: () => window.location.reload() },
-          { label: "Ir al Login", href: "login.html?next=control-maestro.html" }
-        ]
-      );
+      applySystemStatusToUi(cfg, populateInputs);
+      return cfg;
+    } catch (_) {
+      applyStatusErrorToUi();
+      return null;
     }
+  }
+
+  function lockDevPanel() {
+    const gate = $("dev-auth-gate");
+    const panel = $("dev-controls-panel");
+    const logoutBtn = $("btn-dev-logout");
+    if (gate) gate.classList.remove("hidden");
+    if (panel) panel.classList.add("hidden");
+    if (logoutBtn) logoutBtn.classList.add("hidden");
+    refreshIconsSafe();
+  }
+
+  function unlockDevPanel(user) {
+    clearDevError();
+    const gate = $("dev-auth-gate");
+    const panel = $("dev-controls-panel");
+    const logoutBtn = $("btn-dev-logout");
+    if (gate) gate.classList.add("hidden");
+    if (panel) panel.classList.remove("hidden");
+    if (logoutBtn) logoutBtn.classList.remove("hidden");
+    setText("dev-user-email", (user && user.email) || "superadmin_dev");
+    refreshIconsSafe();
+  }
+
+  function setControlButtonsDisabled(disabled) {
+    ["btn-power-on", "btn-power-off", "btn-save-lock-texts"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = disabled;
+    });
+  }
+
+  async function sendControlUpdate(targetState, successLabel) {
+    const token = readAuthToken();
+    if (!token && !isLocalFile()) {
+      lockDevPanel();
+      showDevError("Su sesión ha expirado. Inicie sesión nuevamente con su cuenta superadmin_dev.");
+      return;
+    }
+
+    const titleEl = $("dev-custom-title");
+    const codeEl = $("dev-custom-code");
+    const msgEl = $("dev-custom-msg");
+
+    const payload = {
+      estado: targetState,
+      titulo_bloqueo:
+        (titleEl && titleEl.value.trim()) || "Plataforma Temporalmente Suspendida",
+      codigo_error: (codeEl && codeEl.value.trim()) || "SYS_DEV_LOCK_503",
+      mensaje_bloqueo: (msgEl && msgEl.value.trim()) || ""
+    };
+
+    setControlButtonsDisabled(true);
+    try {
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      let res = await fetchWithTimeout(
+        "/api/control",
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload)
+        },
+        12000
+      );
+
+      if (res.status === 405) {
+        res = await fetchWithTimeout(
+          "/api/control",
+          {
+            method: "PUT",
+            headers,
+            body: JSON.stringify(payload)
+          },
+          12000
+        );
+      }
+
+      if (res.status === 405) {
+        res = await fetchWithTimeout(
+          "/api/control",
+          {
+            method: "PATCH",
+            headers,
+            body: JSON.stringify(payload)
+          },
+          12000
+        );
+      }
+
+      if (res.status === 401) {
+        clearAuthSession();
+        lockDevPanel();
+        showDevError(
+          (res.data && res.data.error) ||
+            "Sesión no válida o expirada. Inicie sesión nuevamente."
+        );
+        return;
+      }
+
+      if (!res.ok) {
+        showDevFeedback(
+          "error",
+          (res.data && res.data.error) ||
+            `No se pudo actualizar el estado del sistema (HTTP ${res.status}).`
+        );
+        return;
+      }
+
+      const returnedCfg =
+        res.data && res.data.config && typeof res.data.config === "object"
+          ? res.data.config
+          : res.data && res.data.estado
+          ? res.data
+          : { ...payload, actualizado_en: new Date().toISOString() };
+
+      applySystemStatusToUi(returnedCfg, true);
+      showDevFeedback("success", successLabel);
+    } catch (err) {
+      showDevFeedback("error", err.message || "Error de conexión al guardar en /api/control.");
+    } finally {
+      setControlButtonsDisabled(false);
+    }
+  }
+
+  async function initControlMaestroPage() {
+    revealAppWrapper();
+
+    // 1. Enlazar botón para mostrar/ocultar clave maestra
+    const toggleBtn = $("toggle-dev-password");
+    const passInput = $("dev-password");
+    if (toggleBtn && passInput) {
+      toggleBtn.addEventListener("click", () => {
+        const showing = passInput.type === "text";
+        passInput.type = showing ? "password" : "text";
+        toggleBtn.innerHTML = showing
+          ? '<i data-lucide="eye" class="w-4 h-4"></i>'
+          : '<i data-lucide="eye-off" class="w-4 h-4"></i>';
+        refreshIconsSafe();
+      });
+    }
+
+    // 2. Enlazar formulario integrado de acceso Root (#dev-login-form)
+    const devForm = $("dev-login-form");
+    const emailInput = $("dev-email");
+    const submitBtn = $("btn-dev-login");
+    const submitLabel = $("dev-login-text");
+
+    if (devForm) {
+      devForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        clearDevError();
+
+        const email = emailInput ? emailInput.value.trim() : "";
+        const password = passInput ? passInput.value : "";
+
+        if (!email || !password) {
+          showDevError("Ingrese su correo de desarrollador y la clave maestra.");
+          return;
+        }
+
+        if (submitBtn) submitBtn.disabled = true;
+        if (submitLabel) submitLabel.textContent = "Verificando acceso Root...";
+
+        try {
+          const res = await fetchWithTimeout(
+            "/api/auth",
+            {
+              method: "POST",
+              body: JSON.stringify({ email, password })
+            },
+            12000
+          );
+
+          if (!res.ok) {
+            showDevError(
+              (res.data && res.data.error) || "Correo o clave maestra incorrectos."
+            );
+            return;
+          }
+
+          if (!res.data || !res.data.token || !res.data.user) {
+            showDevError("Respuesta inesperada del servidor al autenticar.");
+            return;
+          }
+
+          if (res.data.user.rol !== "superadmin_dev") {
+            showDevError(
+              `Acceso denegado: la cuenta ${res.data.user.email} tiene rol "${res.data.user.rol}" y se requiere "superadmin_dev".`
+            );
+            return;
+          }
+
+          saveAuthSession(res.data.token, res.data.user);
+          if (passInput) passInput.value = "";
+          unlockDevPanel(res.data.user);
+          await loadControlStatusFromServer(true);
+        } catch (err) {
+          showDevError(err.message || "Error conectando con /api/auth.");
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
+          if (submitLabel) submitLabel.textContent = "Desbloquear Consola Maestra";
+        }
+      });
+    }
+
+    // 3. Enlazar botón Salir
+    const logoutBtn = $("btn-dev-logout");
+    if (logoutBtn) {
+      logoutBtn.addEventListener("click", async () => {
+        clearAuthSession();
+        if (window.CoftahCore && typeof CoftahCore.signOut === "function") {
+          try {
+            await CoftahCore.signOut();
+          } catch (_) {}
+        }
+        if (passInput) passInput.value = "";
+        clearDevError();
+        lockDevPanel();
+      });
+    }
+
+    // 4. Enlazar botones del Kill Switch y textos de bloqueo
+    const btnOn = $("btn-power-on");
+    const btnOff = $("btn-power-off");
+    const btnSave = $("btn-save-lock-texts");
+
+    if (btnOn) {
+      btnOn.addEventListener("click", () => {
+        sendControlUpdate(
+          "ONLINE",
+          "Plataforma ENCENDIDA. El acceso público, QR y panel admin están operativos."
+        );
+      });
+    }
+
+    if (btnOff) {
+      btnOff.addEventListener("click", () => {
+        const confirmed = window.confirm(
+          "¿Seguro que desea APAGAR la plataforma ahora? Se bloqueará el portal público, los expedientes QR y el panel administrador."
+        );
+        if (!confirmed) return;
+        sendControlUpdate(
+          "OFFLINE",
+          "Plataforma APAGADA. Todos los módulos públicos y administrativos muestran pantalla de bloqueo."
+        );
+      });
+    }
+
+    if (btnSave) {
+      btnSave.addEventListener("click", () => {
+        sendControlUpdate(
+          currentControlState.estado || "ONLINE",
+          "Textos y código de bloqueo guardados correctamente."
+        );
+      });
+    }
+
+    // 5. Consultar estado real del sistema (/api/status)
+    loadControlStatusFromServer(true);
+
+    // 6. Si ya existe sesión activa en este navegador, comprobar si es superadmin_dev
+    if (!isLocalFile()) {
+      const token = readAuthToken();
+      if (token) {
+        const check = await validateSessionOnServer(token);
+        if (check.status === "valid" && check.user) {
+          if (check.user.rol === "superadmin_dev") {
+            unlockDevPanel(check.user);
+            refreshIconsSafe();
+            return;
+          }
+          lockDevPanel();
+          showDevError(
+            `Sesión activa actual (${check.user.email}) es de rol "${check.user.rol}". Ingrese su cuenta superadmin_dev para desbloquear esta consola.`
+          );
+          return;
+        }
+        if (check.status === "invalid") {
+          clearAuthSession();
+        } else if (check.status === "error") {
+          showDevError(check.error || "No se pudo validar la sesión previa.");
+        }
+      }
+    }
+
+    lockDevPanel();
+    refreshIconsSafe();
   }
 
   // ==========================================================================

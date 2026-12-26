@@ -432,5 +432,86 @@
     CoftahCore.refreshIcons();
   }
 
+// ==========================================================================
+  // 8. INICIALIZACIÓN DEL LOGIN (SOLO EN login.html)
+  // ==========================================================================
+  function showLoginError(msg) {
+    const existing =
+      document.getElementById("login-error") ||
+      document.getElementById("login-error-box") ||
+      document.getElementById("auth-error");
+    if (existing) {
+      existing.textContent = msg;
+      existing.classList.remove("hidden");
+      return;
+    }
+    alert(msg);
+  }
+
+  async function initLoginPage() {
+    if (!document.body || document.body.dataset.page !== "login") {
+      return;
+    }
+
+    const status = await CoftahCore.checkSystemStatus();
+    if (!status.online) return;
+
+    // Si ya hay sesión válida en servidor, redirigir directo al panel
+    try {
+      const existing = await CoftahCore.getSession();
+      if (existing && existing.user) {
+        const dest = existing.user.rol === "superadmin_dev" ? "admin.html" : "admin.html";
+        window.location.replace(dest);
+        return;
+      }
+    } catch (_) {}
+
+    const form = document.querySelector("form");
+    if (!form) return;
+
+    const emailInput = form.querySelector('input[type="email"], input[name*="email" i]');
+    const passInput = form.querySelector('input[type="password"]');
+    const submitBtn = form.querySelector('button[type="submit"], button');
+
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = emailInput ? emailInput.value.trim() : "";
+      const password = passInput ? passInput.value : "";
+
+      if (!email || !password) {
+        showLoginError("Ingrese su correo y contraseña.");
+        return;
+      }
+
+      if (submitBtn) submitBtn.disabled = true;
+
+      try {
+        const res = await CoftahCore.apiFetch("/api/auth", {
+          method: "POST",
+          body: JSON.stringify({ email, password })
+        });
+
+        if (res && res.token) {
+          if (typeof CoftahCore.setSession === "function") {
+            CoftahCore.setSession(res.token, res.user);
+          } else {
+            window.localStorage.setItem("coftah_auth_token", res.token);
+            window.localStorage.setItem("coftah_auth_user", JSON.stringify(res.user || {}));
+          }
+          window.location.replace("admin.html");
+          return;
+        }
+
+        showLoginError("Respuesta inesperada del servidor al iniciar sesión.");
+      } catch (err) {
+        showLoginError(err.message || "Correo o contraseña incorrectos.");
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  }
+
+  window.addEventListener("DOMContentLoaded", initLoginPage);
+  
   window.addEventListener("DOMContentLoaded", initAdminPage);
 })(window, document);

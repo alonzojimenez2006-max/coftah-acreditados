@@ -2,8 +2,8 @@
  * ============================================================================
  * COFTAH ACREDITADOS - UTILIDADES DE SERVIDOR Y CONEXIÓN NEON (api/_db.js)
  * Variables de entorno requeridas en Vercel:
- *   - DATABASE_URL : Cadena de conexión de Neon PostgreSQL
- *   - AUTH_SECRET  : Clave secreta larga para firmar tokens de sesión
+ *   - DATABASE_URL : Cadena de conexión de Neon PostgreSQL (Pooled)
+ *   - AUTH_SECRET  : Clave secreta larga para firmar tokens de sesión (>= 16 chars)
  * ============================================================================
  */
 
@@ -12,18 +12,41 @@ import { neon } from "@neondatabase/serverless";
 
 const TOKEN_TTL_SECONDS = 60 * 60 * 12; // 12 horas de sesión
 
+function cleanEnvValue(raw) {
+  if (!raw) return "";
+  let val = String(raw).trim();
+  // Quitar prefijo accidental 'psql ' si se copió completo desde Neon
+  if (val.toLowerCase().startsWith("psql ")) {
+    val = val.slice(5).trim();
+  }
+  // Quitar comillas simples o dobles alrededor
+  if (
+    (val.startsWith("'") && val.endsWith("'")) ||
+    (val.startsWith('"') && val.endsWith('"'))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
 export function getSql() {
-  const url = process.env.DATABASE_URL;
+  const url = cleanEnvValue(process.env.DATABASE_URL);
   if (!url) {
-    throw new Error("Variable de entorno DATABASE_URL no configurada en Vercel.");
+    throw new Error("ENV_MISSING: DATABASE_URL no está configurada en Vercel.");
+  }
+  if (!url.startsWith("postgres://") && !url.startsWith("postgresql://")) {
+    throw new Error("ENV_INVALID: DATABASE_URL debe iniciar con postgresql:// o postgres://.");
   }
   return neon(url);
 }
 
 function getAuthSecret() {
-  const secret = process.env.AUTH_SECRET;
-  if (!secret || secret.length < 16) {
-    throw new Error("Variable de entorno AUTH_SECRET no configurada (mínimo 16 caracteres).");
+  const secret = cleanEnvValue(process.env.AUTH_SECRET);
+  if (!secret) {
+    throw new Error("ENV_MISSING: AUTH_SECRET no está configurada en Vercel.");
+  }
+  if (secret.length < 16) {
+    throw new Error("ENV_INVALID: AUTH_SECRET debe tener al menos 16 caracteres.");
   }
   return secret;
 }

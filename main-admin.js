@@ -5,7 +5,8 @@
  * Páginas gestionadas:
  *   - login.html           -> Autenticación y redirección por rol / ?next=
  *   - admin.html           -> Carga masiva Excel (10 cols), vista previa
- *                             horizontal (1100x850) y exportación PDF/ZIP
+ *                             horizontal (1100x850), selector de esquina QR
+ *                             y exportación PDF/ZIP
  *   - control-maestro.html -> Validación de sesión y rol superadmin_dev
  * Requiere: coftah-core.js (y motor-plantillas.js + XLSX en admin.html)
  * ============================================================================
@@ -246,7 +247,6 @@
       }
     });
 
-    // Respaldo: detecta y oculta la pantalla "Verificando credenciales..." aunque use otro ID
     const textRe =
       /verificando credenciales|validando sesi[oó]n|verificando sesi[oó]n|verificando acceso|verificando permisos/i;
 
@@ -919,7 +919,7 @@
   }
 
   // ==========================================================================
-  // 8. EXPORTACIONES Y EDITOR DE FONDOS
+  // 8. EXPORTACIONES, EDITOR DE FONDOS Y SELECTOR DE ESQUINA DEL QR
   // ==========================================================================
   async function handleExportPDF() {
     const rows = savedRows.length > 0 ? savedRows : parsedRows;
@@ -956,6 +956,63 @@
     } catch (err) {
       showBanner("error", "Error generando el archivo .ZIP: " + (err.message || err));
     }
+  }
+
+  function bindQrCornerSelector() {
+    if (!window.CoftahTemplates || typeof CoftahTemplates.setCertQrCorner !== "function") {
+      return;
+    }
+
+    let select = $("qr-corner-select");
+    if (!select) {
+      const wrap = document.createElement("div");
+      wrap.id = "qr-corner-selector-wrapper";
+      wrap.className =
+        "mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2";
+
+      const label = document.createElement("label");
+      label.htmlFor = "qr-corner-select";
+      label.className = "text-xs font-semibold text-slate-700";
+      label.textContent = "Esquina del código QR (Certificado horizontal):";
+
+      select = document.createElement("select");
+      select.id = "qr-corner-select";
+      select.className =
+        "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-sky-600 focus:outline-none";
+
+      const corners = CoftahTemplates.QR_CORNERS || {
+        "top-right": { label: "Superior derecha" },
+        "top-left": { label: "Superior izquierda" },
+        "bottom-right": { label: "Inferior derecha" },
+        "bottom-left": { label: "Inferior izquierda" }
+      };
+
+      Object.entries(corners).forEach(([key, cfg]) => {
+        const opt = document.createElement("option");
+        opt.value = key;
+        opt.textContent = cfg.label;
+        select.appendChild(opt);
+      });
+
+      wrap.appendChild(label);
+      wrap.appendChild(select);
+
+      const certCanvas = $("certificate-preview-canvas");
+      const roleSelect = $("bg-editor-role");
+      if (certCanvas && certCanvas.parentElement) {
+        certCanvas.parentElement.insertBefore(wrap, certCanvas);
+      } else if (roleSelect && roleSelect.parentElement) {
+        roleSelect.parentElement.appendChild(wrap);
+      }
+    }
+
+    select.value = CoftahTemplates.getCertQrCorner();
+    select.addEventListener("change", () => {
+      CoftahTemplates.setCertQrCorner(select.value);
+      refreshLivePreview();
+      const labelTxt = select.options[select.selectedIndex]?.textContent || select.value;
+      showBanner("info", `Posición del código QR actualizada a: ${labelTxt}.`);
+    });
   }
 
   function bindBackgroundEditor() {
@@ -1104,6 +1161,7 @@
       }
 
       bindBackgroundEditor();
+      bindQrCornerSelector();
       refreshLivePreview();
       refreshIconsSafe();
     } catch (err) {

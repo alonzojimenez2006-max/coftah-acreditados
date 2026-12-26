@@ -368,9 +368,14 @@
   }
 
   // ==========================================================================
-  // 7. INICIALIZACIÓN Y BARRERA DE SESIÓN
+  // 7. INICIALIZACIÓN Y BARRERA DE SESIÓN (SOLO EN admin.html)
   // ==========================================================================
   async function initAdminPage() {
+    // Evita que este script provoque un bucle de redirección si se incluye en login.html u otras páginas
+    if (!document.body || document.body.dataset.page !== "admin") {
+      return;
+    }
+
     const status = await CoftahCore.checkSystemStatus();
     if (!status.online) return;
 

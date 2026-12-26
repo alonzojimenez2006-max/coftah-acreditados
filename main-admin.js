@@ -1,10 +1,13 @@
 /**
  * ============================================================================
- * COFTAH ACREDITADOS - LÓGICA DEL PANEL ADMINISTRADOR (main-admin.js)
- * Soporta: 10 columnas de Excel (incluye Código Certificado, Código Credencial
- *          y Ubicación), carga masiva por bloques a /api/admin, vista previa
- *          horizontal en vivo y exportación PDF consolidado / ZIP.
- * Requiere: coftah-core.js, motor-plantillas.js, XLSX (opcional para .xlsx)
+ * COFTAH ACREDITADOS - LOGIN, PANEL ADMINISTRADOR Y GUARDIA SUPER ADMIN
+ * Archivo: main-admin.js
+ * Páginas gestionadas:
+ *   - login.html           -> Autenticación y redirección por rol / ?next=
+ *   - admin.html           -> Carga masiva Excel (10 cols), vista previa
+ *                             horizontal (1100x850) y exportación PDF/ZIP
+ *   - control-maestro.html -> Validación de sesión y rol superadmin_dev
+ * Requiere: coftah-core.js (y motor-plantillas.js + XLSX en admin.html)
  * ============================================================================
  */
 
@@ -12,12 +15,15 @@
   "use strict";
 
   const CHUNK_SIZE = 200;
+  const TOKEN_KEYS = ["coftah_auth_token", "coftah_token"];
+  const USER_KEYS = ["coftah_auth_user", "coftah_user"];
+
   let parsedRows = [];
   let savedRows = [];
   let activePreviewIndex = 0;
 
   // ==========================================================================
-  // 1. UTILIDADES DE INTERFAZ
+  // 1. UTILIDADES DE INTERFAZ, RED Y SESIÓN
   // ==========================================================================
   function $(id) {
     return document.getElementById(id);
@@ -28,13 +34,264 @@
     if (el) el.textContent = text;
   }
 
+  function detectCurrentPage() {
+    const dp = String(
+      (document.body && document.body.dataset && document.body.dataset.page) || ""
+    ).toLowerCase();
+    const path = String(window.location.pathname || "").toLowerCase();
+
+    if (dp === "login" || path.endsWith("/login.html") || path.endsWith("/login")) {
+      return "login";
+    }
+    if (
+      dp === "control" ||
+      dp === "control-maestro" ||
+      dp === "superadmin" ||
+      path.includes("control-maestro")
+    ) {
+      return "control";
+    }
+    if (dp === "admin" || path.endsWith("/admin.html") || path.endsWith("/admin")) {
+      return "admin";
+    }
+    return "other";
+  }
+
+  function readAuthToken() {
+    try {
+      if (window.CoftahCore && typeof CoftahCore.getToken === "function") {
+        const coreToken = CoftahCore.getToken();
+        if (coreToken) return String(coreToken).trim();
+      }
+    } catch (_) {}
+
+    for (const key of TOKEN_KEYS) {
+      try {
+        const val = window.localStorage.getItem(key);
+        if (val) return String(val).trim();
+      } catch (_) {}
+    }
+    return "";
+  }
+
+  function saveAuthSession(token, user) {
+    if (!token) return;
+    try {
+      if (window.CoftahCore) {
+        if (typeof CoftahCore.setSession === "function") {
+          CoftahCore.setSession(token, user);
+        } else if (typeof CoftahCore.saveSession === "function") {
+          CoftahCore.saveSession(token, user);
+        } else if (typeof CoftahCore.setToken === "function") {
+          CoftahCore.setToken(token);
+        }
+      }
+    } catch (_) {}
+
+    for (const key of TOKEN_KEYS) {
+      try {
+        window.localStorage.setItem(key, token);
+      } catch (_) {}
+    }
+    for (const key of USER_KEYS) {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(user || {}));
+      } catch (_) {}
+    }
+  }
+
+  function clearAuthSession() {
+    try {
+      if (window.CoftahCore && typeof CoftahCore.clearSession === "function") {
+        CoftahCore.clearSession();
+      }
+    } catch (_) {}
+
+    for (const key of [...TOKEN_KEYS, ...USER_KEYS]) {
+      try {
+        window.localStorage.removeItem(key);
+      } catch (_) {}
+    }
+  }
+
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 12000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const headers = { ...(options.headers || {}) };
+      if (options.body && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+
+      const response = await fetch(url, {
+        ...options,
+        headers,
+        signal: controller.signal
+      });
+
+      let data = {};
+      try {
+        data = await response.json();
+      } catch (_) {
+        data = {};
+      }
+      return { ok: response.ok, status: response.status, data };
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        throw new Error("El servidor tardó demasiado en responder. Intente nuevamente.");
+      }
+      throw new Error("No se pudo conectar con el servidor. Verifique su conexión.");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function checkSystemStatusSafe() {
+    if (!window.CoftahCore || typeof CoftahCore.checkSystemStatus !== "function") {
+      return { online: true };
+    }
+    try {
+      return await Promise.race([
+        CoftahCore.checkSystemStatus(),
+        new Promise((resolve) => setTimeout(() => resolve({ online: true, timedOut: true }), 8000))
+      ]);
+    } catch (_) {
+      return { online: true };
+    }
+  }
+
+  async function validateSessionOnServer(token) {
+    if (!token) return { status: "missing", user: null, error: "" };
+    try {
+      const res = await fetchWithTimeout(
+        "/api/auth",
+        {
+          method: "GET",
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${token}` }
+        },
+        10000
+      );
+
+      if (res.status === 401 || res.status === 403) {
+        return {
+          status: "invalid",
+          user: null,
+          error: (res.data && res.data.error) || "Sesión expirada o inválida."
+        };
+      }
+
+      if (!res.ok) {
+        return {
+          status: "error",
+          user: null,
+          error: (res.data && res.data.error) || `Error verificando sesión (${res.status}).`
+        };
+      }
+
+      if (res.data && res.data.authenticated && res.data.user) {
+        return { status: "valid", user: res.data.user, error: "" };
+      }
+
+      return { status: "invalid", user: null, error: "Sesión no válida." };
+    } catch (err) {
+      return {
+        status: "error",
+        user: null,
+        error: err.message || "Error de conexión al validar la sesión."
+      };
+    }
+  }
+
+  function isLocalFile() {
+    return (
+      window.location.protocol === "file:" ||
+      (window.CoftahCore &&
+        typeof CoftahCore.isLocalFileProtocol === "function" &&
+        CoftahCore.isLocalFileProtocol())
+    );
+  }
+
+  function refreshIconsSafe() {
+    if (window.CoftahCore && typeof CoftahCore.refreshIcons === "function") {
+      CoftahCore.refreshIcons();
+    }
+  }
+
+  function revealAppWrapper() {
+    const appWrapper = $("app-wrapper");
+    if (appWrapper) appWrapper.classList.remove("hidden");
+  }
+
+  function showBlockingNotice(title, message, actions = []) {
+    let box = $("coftah-access-notice");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "coftah-access-notice";
+      box.className =
+        "fixed inset-0 z-50 flex items-center justify-center p-6 bg-slate-900/90 backdrop-blur-sm";
+      document.body.appendChild(box);
+    }
+
+    box.innerHTML = "";
+    const card = document.createElement("div");
+    card.className =
+      "w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border-t-4 border-amber-400 text-center";
+
+    const h2 = document.createElement("h2");
+    h2.className = "text-lg font-bold text-slate-900 mb-2";
+    h2.textContent = title;
+
+    const p = document.createElement("p");
+    p.className = "text-sm text-slate-600 mb-5";
+    p.textContent = message;
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "flex flex-col sm:flex-row gap-2 justify-center";
+
+    actions.forEach((act) => {
+      if (act.href) {
+        const a = document.createElement("a");
+        a.href = act.href;
+        a.textContent = act.label;
+        a.className =
+          "px-4 py-2 rounded-lg text-sm font-semibold bg-sky-700 text-white hover:bg-sky-800";
+        btnRow.appendChild(a);
+      } else if (typeof act.action === "function") {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = act.label;
+        b.className =
+          "px-4 py-2 rounded-lg text-sm font-semibold border border-slate-300 text-slate-700 hover:bg-slate-100";
+        b.addEventListener("click", act.action);
+        btnRow.appendChild(b);
+      }
+    });
+
+    card.appendChild(h2);
+    card.appendChild(p);
+    card.appendChild(btnRow);
+    box.appendChild(card);
+  }
+
   function showBanner(type, message) {
     const box = $("admin-feedback-box") || $("upload-status-box") || $("batch-status-msg");
     if (!box) {
       if (type === "error") console.error("[COFTAH ADMIN]", message);
       return;
     }
-    box.classList.remove("hidden", "bg-emerald-50", "text-emerald-800", "border-emerald-300", "bg-red-50", "text-red-800", "border-red-300", "bg-amber-50", "text-amber-900", "border-amber-300");
+    box.classList.remove(
+      "hidden",
+      "bg-emerald-50",
+      "text-emerald-800",
+      "border-emerald-300",
+      "bg-red-50",
+      "text-red-800",
+      "border-red-300",
+      "bg-amber-50",
+      "text-amber-900",
+      "border-amber-300"
+    );
     if (type === "success") {
       box.classList.add("bg-emerald-50", "text-emerald-800", "border-emerald-300");
     } else if (type === "error") {
@@ -56,7 +313,252 @@
   }
 
   // ==========================================================================
-  // 2. PARSEO DE EXCEL (10 COLUMNAS: TAB, COMA, PUNTO Y COMA O .XLSX)
+  // 2. RESOLUCIÓN DE DESTINO TRAS LOGIN (admin vs superadmin_dev)
+  // ==========================================================================
+  function getRequestedTarget() {
+    const params = new URLSearchParams(window.location.search);
+    const raw = (
+      params.get("next") ||
+      params.get("redirect") ||
+      params.get("return") ||
+      params.get("from") ||
+      ""
+    )
+      .trim()
+      .toLowerCase();
+
+    if (raw.includes("control-maestro")) return "control-maestro.html";
+    if (raw.includes("admin")) return "admin.html";
+    return "";
+  }
+
+  function resolveDestination(user) {
+    const isSuperAdmin = Boolean(user && user.rol === "superadmin_dev");
+    const requested = getRequestedTarget();
+
+    if (requested === "control-maestro.html") {
+      if (!isSuperAdmin) {
+        return {
+          allowed: false,
+          url: "",
+          error:
+            "Acceso denegado: esta cuenta no tiene rol superadmin_dev para entrar a Control Maestro."
+        };
+      }
+      return { allowed: true, url: "control-maestro.html", error: "" };
+    }
+
+    if (requested === "admin.html") {
+      return { allowed: true, url: "admin.html", error: "" };
+    }
+
+    return {
+      allowed: true,
+      url: isSuperAdmin ? "control-maestro.html" : "admin.html",
+      error: ""
+    };
+  }
+
+  // ==========================================================================
+  // 3. PÁGINA DE LOGIN (login.html)
+  // ==========================================================================
+  function showLoginError(form, message) {
+    const existing =
+      $("login-error") || $("login-error-box") || $("auth-error") || $("login-alert");
+    if (existing) {
+      existing.textContent = message;
+      existing.classList.remove("hidden");
+      return;
+    }
+
+    let fallback = $("coftah-inline-login-error");
+    if (!fallback && form) {
+      fallback = document.createElement("div");
+      fallback.id = "coftah-inline-login-error";
+      fallback.className =
+        "mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700";
+      form.prepend(fallback);
+    }
+    if (fallback) {
+      fallback.textContent = message;
+      fallback.classList.remove("hidden");
+    } else {
+      alert(message);
+    }
+  }
+
+  function clearLoginError() {
+    [
+      $("login-error"),
+      $("login-error-box"),
+      $("auth-error"),
+      $("login-alert"),
+      $("coftah-inline-login-error")
+    ].forEach((el) => {
+      if (el) el.classList.add("hidden");
+    });
+  }
+
+  async function initLoginPage() {
+    const form = $("login-form") || document.querySelector("form");
+    if (!form) return;
+
+    const emailInput = form.querySelector('input[type="email"], input[name*="email" i]');
+    const passInput = form.querySelector('input[type="password"]');
+    const submitBtn =
+      form.querySelector('button[type="submit"]') ||
+      form.querySelector('button:not([type="button"])') ||
+      form.querySelector("button");
+
+    // Registrar el evento submit primero para que nunca quede bloqueado
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearLoginError();
+
+      const email = emailInput ? emailInput.value.trim() : "";
+      const password = passInput ? passInput.value : "";
+
+      if (!email || !password) {
+        showLoginError(form, "Ingrese su correo y contraseña.");
+        return;
+      }
+
+      const originalHtml = submitBtn ? submitBtn.innerHTML : "";
+      let navigating = false;
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Verificando...";
+      }
+
+      try {
+        const res = await fetchWithTimeout(
+          "/api/auth",
+          {
+            method: "POST",
+            body: JSON.stringify({ email, password })
+          },
+          12000
+        );
+
+        if (!res.ok) {
+          showLoginError(
+            form,
+            (res.data && res.data.error) || "Correo o contraseña incorrectos."
+          );
+          return;
+        }
+
+        if (!res.data || !res.data.token || !res.data.user) {
+          showLoginError(form, "Respuesta inesperada del servidor al iniciar sesión.");
+          return;
+        }
+
+        const route = resolveDestination(res.data.user);
+        if (!route.allowed) {
+          showLoginError(form, route.error);
+          return;
+        }
+
+        saveAuthSession(res.data.token, res.data.user);
+        navigating = true;
+        window.location.replace(route.url);
+      } catch (err) {
+        showLoginError(form, err.message || "Error conectando con el servidor.");
+      } finally {
+        if (!navigating && submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = originalHtml;
+        }
+      }
+    });
+
+    // No ocultar el formulario si el sitio está OFFLINE (superadmin_dev debe poder entrar)
+    checkSystemStatusSafe().then(() => refreshIconsSafe());
+
+    // Si ya existe un token guardado, validar una sola vez contra /api/auth
+    const existingToken = readAuthToken();
+    if (existingToken && !isLocalFile()) {
+      const check = await validateSessionOnServer(existingToken);
+      if (check.status === "valid" && check.user) {
+        const route = resolveDestination(check.user);
+        if (route.allowed) {
+          window.location.replace(route.url);
+          return;
+        }
+        showLoginError(form, route.error);
+      } else if (check.status === "invalid") {
+        clearAuthSession();
+      }
+    }
+
+    refreshIconsSafe();
+  }
+
+  // ==========================================================================
+  // 4. PÁGINA DE CONTROL MAESTRO (control-maestro.html)
+  // ==========================================================================
+  async function initControlMaestroPage() {
+    if (!isLocalFile()) {
+      const token = readAuthToken();
+      if (!token) {
+        window.location.replace("login.html?next=control-maestro.html");
+        return;
+      }
+
+      const check = await validateSessionOnServer(token);
+
+      if (check.status === "invalid" || check.status === "missing") {
+        clearAuthSession();
+        window.location.replace("login.html?next=control-maestro.html");
+        return;
+      }
+
+      if (check.status === "error") {
+        showBlockingNotice(
+          "No se pudo verificar la sesión",
+          check.error || "Error consultando /api/auth.",
+          [
+            { label: "Reintentar", action: () => window.location.reload() },
+            { label: "Ir al Login", href: "login.html?next=control-maestro.html" }
+          ]
+        );
+        return;
+      }
+
+      if (!check.user || check.user.rol !== "superadmin_dev") {
+        showBlockingNotice(
+          "Acceso denegado — Rol insuficiente",
+          `La cuenta ${check.user ? check.user.email : ""} no tiene rol superadmin_dev para usar Control Maestro.`,
+          [
+            { label: "Ir al Panel Administrador", href: "admin.html" },
+            {
+              label: "Cambiar de cuenta",
+              action: () => {
+                clearAuthSession();
+                window.location.replace("login.html?next=control-maestro.html");
+              }
+            }
+          ]
+        );
+        return;
+      }
+
+      setText("admin-user-email", check.user.email || "");
+      setText("admin-user-role", check.user.rol || "superadmin_dev");
+    }
+
+    // Asegurar que la pantalla de bloqueo global no oculte el propio Control Maestro
+    const lockScreen = $("global-lock-screen");
+    if (lockScreen) lockScreen.classList.add("hidden");
+
+    revealAppWrapper();
+    refreshIconsSafe();
+  }
+
+  // ==========================================================================
+  // 5. PARSEO DE EXCEL (10 COLUMNAS: TAB, COMA, PUNTO Y COMA O .XLSX)
   // ==========================================================================
   function splitLineSmart(line) {
     if (line.includes("\t")) return line.split("\t");
@@ -89,7 +591,8 @@
 
     const emisionRaw = get(5);
     const vencimientoRaw = get(6);
-    const fechaEmisionISO = CoftahCore.toISODate(emisionRaw) || new Date().toISOString().slice(0, 10);
+    const fechaEmisionISO =
+      CoftahCore.toISODate(emisionRaw) || new Date().toISOString().slice(0, 10);
     const fechaVencimientoISO = CoftahCore.toISODate(vencimientoRaw) || "";
 
     const codigo = get(7) || CoftahCore.generateCertificateCode(idx);
@@ -103,7 +606,9 @@
       formacion,
       horas,
       emision: CoftahCore.formatDateDMY(fechaEmisionISO),
-      vencimiento: fechaVencimientoISO ? CoftahCore.formatDateDMY(fechaVencimientoISO) : "Permanente",
+      vencimiento: fechaVencimientoISO
+        ? CoftahCore.formatDateDMY(fechaVencimientoISO)
+        : "Permanente",
       fecha_emision_iso: fechaEmisionISO,
       fecha_vencimiento_iso: fechaVencimientoISO,
       codigo,
@@ -131,7 +636,9 @@
 
   async function parseExcelFile(file) {
     if (!window.XLSX) {
-      throw new Error("La librería XLSX no está cargada. Pegue las celdas directamente en el cuadro de texto.");
+      throw new Error(
+        "La librería XLSX no está cargada. Pegue las celdas directamente en el cuadro de texto."
+      );
     }
     const buffer = await file.arrayBuffer();
     const workbook = window.XLSX.read(buffer, { type: "array", cellDates: true });
@@ -150,7 +657,7 @@
   }
 
   // ==========================================================================
-  // 3. VISTA PREVIA EN VIVO Y DATOS DE PRUEBA (10 COLUMNAS)
+  // 6. VISTA PREVIA EN VIVO Y DATOS DE PRUEBA (10 COLUMNAS)
   // ==========================================================================
   function getSamplePreviewRow() {
     const source = savedRows.length > 0 ? savedRows : parsedRows;
@@ -161,7 +668,8 @@
       cedula: "V-16251498",
       nombre: "Robert Martínez",
       perfil: "Operador",
-      formacion: "CERTIFICACION INTERNACIONAL EN CONTROL DE ENERGIAS PELIGROSAS (ANSI/ASSP Z244.1-20) (LOCK OUT TAG OUT)",
+      formacion:
+        "CERTIFICACION INTERNACIONAL EN CONTROL DE ENERGIAS PELIGROSAS (ANSI/ASSP Z244.1-20) (LOCK OUT TAG OUT)",
       horas: 8,
       emision: "17/11/2026",
       vencimiento: "17/11/2027",
@@ -190,18 +698,19 @@
       "V-15998877\tJosé Gregorio Rivas\tEspecialista H2S\tManejo Defensivo y Seguridad Vial\t12\t25/11/2026\t25/11/2027\tCERT-2026-00148\tCRED-2026-00148\tEl Tigre, edo. Anzoátegui - Venezuela"
     ].join("\n");
 
-    if (textarea) {
-      textarea.value = sample;
-    }
+    if (textarea) textarea.value = sample;
     parsedRows = parseTextareaBatch(sample);
     activePreviewIndex = 0;
     refreshLivePreview();
     setText("batch-count-label", `${parsedRows.length} filas listas`);
-    showBanner("info", `Lote de prueba cargado (${parsedRows.length} registros con 10 columnas). Pulse procesar para guardar en Neon.`);
+    showBanner(
+      "info",
+      `Lote de prueba cargado (${parsedRows.length} registros con 10 columnas). Pulse procesar para guardar en Neon.`
+    );
   }
 
   // ==========================================================================
-  // 4. ENVÍO POR BLOQUES A POST /api/admin (NEON POSTGRESQL)
+  // 7. ENVÍO POR BLOQUES A POST /api/admin (NEON POSTGRESQL)
   // ==========================================================================
   async function processAndSaveBatch() {
     const textarea = $("excel-paste-input") || $("batch-input");
@@ -210,12 +719,24 @@
     }
 
     if (parsedRows.length === 0) {
-      showBanner("error", "No hay filas válidas para procesar. Pegue su tabla de Excel (10 columnas) o cargue un archivo.");
+      showBanner(
+        "error",
+        "No hay filas válidas para procesar. Pegue su tabla de Excel (10 columnas) o cargue un archivo."
+      );
       return;
     }
 
     if (parsedRows.length > 150) {
-      showBanner("info", `Lote grande detectado (${parsedRows.length} registros). Se guardará en Neon por bloques; para descargar PDF/ZIP se recomienda trabajar en tandas de hasta 150.`);
+      showBanner(
+        "info",
+        `Lote grande detectado (${parsedRows.length} registros). Se guardará en Neon por bloques; para descargar PDF/ZIP se recomienda trabajar en tandas de hasta 150.`
+      );
+    }
+
+    const token = readAuthToken();
+    if (!token && !isLocalFile()) {
+      window.location.replace("login.html?next=admin.html");
+      return;
     }
 
     const btnProcess = $("btn-process-batch");
@@ -249,16 +770,33 @@
           }))
         };
 
-        const res = await CoftahCore.apiFetch("/api/admin", {
-          method: "POST",
-          body: JSON.stringify(payload)
-        });
+        const res = await fetchWithTimeout(
+          "/api/admin",
+          {
+            method: "POST",
+            headers: token ? { Authorization: `Bearer ${token}` } : {},
+            body: JSON.stringify(payload)
+          },
+          25000
+        );
 
-        totalNew += res.newPeopleCount || 0;
-        totalUpdated += res.updatedPeopleCount || 0;
-        totalCerts += res.insertedCerts || 0;
-        if (res.hashByCedula) {
-          Object.assign(mergedHashMap, res.hashByCedula);
+        if (res.status === 401) {
+          clearAuthSession();
+          window.location.replace("login.html?next=admin.html");
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error(
+            (res.data && res.data.error) || `Error guardando bloque (${res.status}).`
+          );
+        }
+
+        totalNew += res.data.newPeopleCount || 0;
+        totalUpdated += res.data.updatedPeopleCount || 0;
+        totalCerts += res.data.insertedCerts || 0;
+        if (res.data.hashByCedula) {
+          Object.assign(mergedHashMap, res.data.hashByCedula);
         }
       }
 
@@ -283,7 +821,7 @@
   }
 
   // ==========================================================================
-  // 5. EXPORTACIONES (PDF HORIZONTAL CONSOLIDADO Y ZIP DE CREDENCIALES)
+  // 8. EXPORTACIONES Y EDITOR DE FONDOS
   // ==========================================================================
   async function handleExportPDF() {
     const rows = savedRows.length > 0 ? savedRows : parsedRows;
@@ -313,15 +851,15 @@
       await CoftahTemplates.exportIndividualCredentialsZIP(rows, (done, total) => {
         updateProgress((done / total) * 100, `Empaquetando credencial ${done} de ${total}...`);
       });
-      showBanner("success", `Archivo .ZIP generado con ${rows.length} credencial(es) individual(es).`);
+      showBanner(
+        "success",
+        `Archivo .ZIP generado con ${rows.length} credencial(es) individual(es).`
+      );
     } catch (err) {
       showBanner("error", "Error generando el archivo .ZIP: " + (err.message || err));
     }
   }
 
-  // ==========================================================================
-  // 6. EDITOR DE FONDOS PERSONALIZADOS
-  // ==========================================================================
   function bindBackgroundEditor() {
     const roleSelect = $("bg-editor-role");
     const certInput = $("bg-upload-cert");
@@ -338,7 +876,10 @@
       reader.onload = async (ev) => {
         await CoftahTemplates.setCustomBackground(getRole(), docType, ev.target.result);
         refreshLivePreview();
-        showBanner("success", `Fondo actualizado para ${getRole()} (${docType === "cert" ? "Certificado" : "Credencial"}).`);
+        showBanner(
+          "success",
+          `Fondo actualizado para ${getRole()} (${docType === "cert" ? "Certificado" : "Credencial"}).`
+        );
       };
       reader.readAsDataURL(fileInput.files[0]);
     }
@@ -368,29 +909,44 @@
   }
 
   // ==========================================================================
-  // 7. INICIALIZACIÓN Y BARRERA DE SESIÓN (SOLO EN admin.html)
+  // 9. PÁGINA DEL PANEL ADMINISTRADOR (admin.html)
   // ==========================================================================
   async function initAdminPage() {
-    // Evita que este script provoque un bucle de redirección si se incluye en login.html u otras páginas
-    if (!document.body || document.body.dataset.page !== "admin") {
-      return;
-    }
-
-    const status = await CoftahCore.checkSystemStatus();
+    const status = await checkSystemStatusSafe();
     if (!status.online) return;
 
-    if (!CoftahCore.isLocalFileProtocol()) {
-      const session = await CoftahCore.getSession();
-      if (!session || !session.user) {
-        window.location.replace("login.html");
+    if (!isLocalFile()) {
+      const token = readAuthToken();
+      if (!token) {
+        window.location.replace("login.html?next=admin.html");
         return;
       }
-      setText("admin-user-email", session.user.email || "");
-      setText("admin-user-role", session.user.rol || "admin");
+
+      const check = await validateSessionOnServer(token);
+
+      if (check.status === "invalid" || check.status === "missing") {
+        clearAuthSession();
+        window.location.replace("login.html?next=admin.html");
+        return;
+      }
+
+      if (check.status === "error") {
+        showBlockingNotice(
+          "No se pudo verificar la sesión",
+          check.error || "Error consultando /api/auth.",
+          [
+            { label: "Reintentar", action: () => window.location.reload() },
+            { label: "Ir al Login", href: "login.html?next=admin.html" }
+          ]
+        );
+        return;
+      }
+
+      setText("admin-user-email", check.user.email || "");
+      setText("admin-user-role", check.user.rol || "admin");
     }
 
-    const appWrapper = $("app-wrapper");
-    if (appWrapper) appWrapper.classList.remove("hidden");
+    revealAppWrapper();
 
     const btnLoadTest = $("btn-load-test-batch");
     const btnProcess = $("btn-process-batch");
@@ -406,7 +962,12 @@
 
     if (btnLogout) {
       btnLogout.addEventListener("click", async () => {
-        await CoftahCore.signOut();
+        clearAuthSession();
+        if (window.CoftahCore && typeof CoftahCore.signOut === "function") {
+          try {
+            await CoftahCore.signOut();
+          } catch (_) {}
+        }
         window.location.replace("login.html");
       });
     }
@@ -420,7 +981,10 @@
           activePreviewIndex = 0;
           refreshLivePreview();
           setText("batch-count-label", `${parsedRows.length} filas listas`);
-          showBanner("info", `Archivo "${file.name}" leído: ${parsedRows.length} registros listos para guardar.`);
+          showBanner(
+            "info",
+            `Archivo "${file.name}" leído: ${parsedRows.length} registros listos para guardar.`
+          );
         } catch (err) {
           showBanner("error", err.message || "No se pudo leer el archivo Excel.");
         }
@@ -429,89 +993,20 @@
 
     bindBackgroundEditor();
     refreshLivePreview();
-    CoftahCore.refreshIcons();
+    refreshIconsSafe();
   }
 
-// ==========================================================================
-  // 8. INICIALIZACIÓN DEL LOGIN (SOLO EN login.html)
   // ==========================================================================
-  function showLoginError(msg) {
-    const existing =
-      document.getElementById("login-error") ||
-      document.getElementById("login-error-box") ||
-      document.getElementById("auth-error");
-    if (existing) {
-      existing.textContent = msg;
-      existing.classList.remove("hidden");
-      return;
+  // 10. ARRANQUE ÚNICO POR PÁGINA
+  // ==========================================================================
+  window.addEventListener("DOMContentLoaded", () => {
+    const page = detectCurrentPage();
+    if (page === "login") {
+      initLoginPage();
+    } else if (page === "control") {
+      initControlMaestroPage();
+    } else if (page === "admin") {
+      initAdminPage();
     }
-    alert(msg);
-  }
-
-  async function initLoginPage() {
-    if (!document.body || document.body.dataset.page !== "login") {
-      return;
-    }
-
-    const status = await CoftahCore.checkSystemStatus();
-    if (!status.online) return;
-
-    // Si ya hay sesión válida en servidor, redirigir directo al panel
-    try {
-      const existing = await CoftahCore.getSession();
-      if (existing && existing.user) {
-        const dest = existing.user.rol === "superadmin_dev" ? "admin.html" : "admin.html";
-        window.location.replace(dest);
-        return;
-      }
-    } catch (_) {}
-
-    const form = document.querySelector("form");
-    if (!form) return;
-
-    const emailInput = form.querySelector('input[type="email"], input[name*="email" i]');
-    const passInput = form.querySelector('input[type="password"]');
-    const submitBtn = form.querySelector('button[type="submit"], button');
-
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const email = emailInput ? emailInput.value.trim() : "";
-      const password = passInput ? passInput.value : "";
-
-      if (!email || !password) {
-        showLoginError("Ingrese su correo y contraseña.");
-        return;
-      }
-
-      if (submitBtn) submitBtn.disabled = true;
-
-      try {
-        const res = await CoftahCore.apiFetch("/api/auth", {
-          method: "POST",
-          body: JSON.stringify({ email, password })
-        });
-
-        if (res && res.token) {
-          if (typeof CoftahCore.setSession === "function") {
-            CoftahCore.setSession(res.token, res.user);
-          } else {
-            window.localStorage.setItem("coftah_auth_token", res.token);
-            window.localStorage.setItem("coftah_auth_user", JSON.stringify(res.user || {}));
-          }
-          window.location.replace("admin.html");
-          return;
-        }
-
-        showLoginError("Respuesta inesperada del servidor al iniciar sesión.");
-      } catch (err) {
-        showLoginError(err.message || "Correo o contraseña incorrectos.");
-      } finally {
-        if (submitBtn) submitBtn.disabled = false;
-      }
-    });
-  }
-
-  window.addEventListener("DOMContentLoaded", initLoginPage);
-  
-  window.addEventListener("DOMContentLoaded", initAdminPage);
+  });
 })(window, document);

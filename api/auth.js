@@ -7,6 +7,7 @@
  * ============================================================================
  */
 
+import crypto from "crypto";
 import {
   getSql,
   sendJson,
@@ -17,18 +18,27 @@ import {
   ensureSystemOnline
 } from "./_db.js";
 
+function makeRequestId() {
+  return crypto.randomBytes(4).toString("hex").toUpperCase();
+}
+
 export default async function handler(req, res) {
+  const requestId = makeRequestId();
+
   try {
     const sql = getSql();
 
     // ------------------------------------------------------------------------
-    // GET /api/auth -> Verificar sesión activa (usado por admin.html y control-maestro.html)
+    // GET /api/auth -> Verificar sesión activa (admin.html y control-maestro.html)
     // ------------------------------------------------------------------------
     if (req.method === "GET") {
       const token = getBearerToken(req);
       const decoded = verifyToken(token);
       if (!decoded) {
-        return sendJson(res, 401, { authenticated: false, error: "Sesión expirada o inválida." });
+        return sendJson(res, 401, {
+          authenticated: false,
+          error: "Sesión expirada o inválida."
+        });
       }
 
       const rows = await sql`
@@ -40,7 +50,10 @@ export default async function handler(req, res) {
 
       const user = rows[0];
       if (!user || !user.activo) {
-        return sendJson(res, 401, { authenticated: false, error: "Cuenta inactiva o inexistente." });
+        return sendJson(res, 401, {
+          authenticated: false,
+          error: "Cuenta inactiva o inexistente."
+        });
       }
 
       return sendJson(res, 200, {
@@ -100,9 +113,23 @@ export default async function handler(req, res) {
 
     return sendJson(res, 405, { error: "Método no permitido." });
   } catch (err) {
-    console.error("[API AUTH] Error:", err);
+    const msg = String(err?.message || "Error desconocido");
+    const code = err?.code || null;
+
+    console.error(`[API AUTH][${requestId}] Error:`, {
+      message: msg,
+      code
+    });
+
+    // Diagnóstico claro cuando falta o es inválida una variable de entorno en Vercel
+    if (msg.startsWith("ENV_MISSING:") || msg.startsWith("ENV_INVALID:")) {
+      return sendJson(res, 500, {
+        error: `${msg} (Ref: ${requestId})`
+      });
+    }
+
     return sendJson(res, 500, {
-      error: "Error interno al autenticar. Verifique la configuración de Neon y AUTH_SECRET."
+      error: `Error interno al autenticar. Revise los Registros de Vercel (Ref: ${requestId}).`
     });
   }
 }

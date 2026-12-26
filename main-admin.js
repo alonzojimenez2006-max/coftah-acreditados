@@ -218,12 +218,102 @@
     }
   }
 
+  function hideAuthLoadingOverlays() {
+    const knownIds = [
+      "auth-loading",
+      "auth-loader",
+      "auth-loading-overlay",
+      "auth-loading-screen",
+      "auth-guard",
+      "auth-guard-overlay",
+      "auth-overlay",
+      "auth-check-overlay",
+      "auth-shield",
+      "session-overlay",
+      "session-loader",
+      "loading-overlay",
+      "loading-screen",
+      "page-loader",
+      "preloader",
+      "spinner-overlay"
+    ];
+
+    knownIds.forEach((id) => {
+      const el = $(id);
+      if (el && el.id !== "global-lock-screen" && el.id !== "coftah-access-notice") {
+        el.classList.add("hidden");
+        el.style.display = "none";
+      }
+    });
+
+    // Respaldo: detecta y oculta la pantalla "Verificando credenciales..." aunque use otro ID
+    const textRe =
+      /verificando credenciales|validando sesi[oó]n|verificando sesi[oó]n|verificando acceso|verificando permisos/i;
+
+    const candidates = [];
+    document.querySelectorAll("div, section").forEach((el) => {
+      if (
+        el.id === "app-wrapper" ||
+        el.id === "global-lock-screen" ||
+        el.id === "coftah-access-notice" ||
+        el.querySelector("form, canvas, table, #app-wrapper, #global-lock-screen")
+      ) {
+        return;
+      }
+
+      const txt = (el.textContent || "").trim();
+      if (!txt || txt.length > 260 || !textRe.test(txt)) return;
+
+      const cs = window.getComputedStyle(el);
+      const isOverlay =
+        cs.position === "fixed" ||
+        cs.position === "absolute" ||
+        el.classList.contains("fixed") ||
+        el.classList.contains("inset-0") ||
+        el.classList.contains("min-h-screen") ||
+        el.classList.contains("h-screen") ||
+        el.parentElement === document.body;
+
+      if (isOverlay) {
+        candidates.push(el);
+      }
+    });
+
+    candidates.forEach((el) => {
+      el.classList.add("hidden");
+      el.style.display = "none";
+    });
+  }
+
   function revealAppWrapper() {
-    const appWrapper = $("app-wrapper");
-    if (appWrapper) appWrapper.classList.remove("hidden");
+    hideAuthLoadingOverlays();
+
+    const wrapperIds = [
+      "app-wrapper",
+      "admin-wrapper",
+      "admin-app",
+      "admin-main",
+      "admin-content",
+      "control-wrapper",
+      "control-app",
+      "control-main",
+      "control-content"
+    ];
+
+    wrapperIds.forEach((id) => {
+      const el = $(id);
+      if (el) {
+        el.classList.remove("hidden");
+        if (el.style.display === "none") {
+          el.style.display = "";
+        }
+      }
+    });
   }
 
   function showBlockingNotice(title, message, actions = []) {
+    hideAuthLoadingOverlays();
+
     let box = $("coftah-access-notice");
     if (!box) {
       box = document.createElement("div");
@@ -410,7 +500,6 @@
       form.querySelector('button:not([type="button"])') ||
       form.querySelector("button");
 
-    // Registrar el evento submit primero para que nunca quede bloqueado
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -474,10 +563,8 @@
       }
     });
 
-    // No ocultar el formulario si el sitio está OFFLINE (superadmin_dev debe poder entrar)
     checkSystemStatusSafe().then(() => refreshIconsSafe());
 
-    // Si ya existe un token guardado, validar una sola vez contra /api/auth
     const existingToken = readAuthToken();
     if (existingToken && !isLocalFile()) {
       const check = await validateSessionOnServer(existingToken);
@@ -500,61 +587,72 @@
   // 4. PÁGINA DE CONTROL MAESTRO (control-maestro.html)
   // ==========================================================================
   async function initControlMaestroPage() {
-    if (!isLocalFile()) {
-      const token = readAuthToken();
-      if (!token) {
-        window.location.replace("login.html?next=control-maestro.html");
-        return;
-      }
+    try {
+      if (!isLocalFile()) {
+        const token = readAuthToken();
+        if (!token) {
+          window.location.replace("login.html?next=control-maestro.html");
+          return;
+        }
 
-      const check = await validateSessionOnServer(token);
+        const check = await validateSessionOnServer(token);
 
-      if (check.status === "invalid" || check.status === "missing") {
-        clearAuthSession();
-        window.location.replace("login.html?next=control-maestro.html");
-        return;
-      }
+        if (check.status === "invalid" || check.status === "missing") {
+          clearAuthSession();
+          window.location.replace("login.html?next=control-maestro.html");
+          return;
+        }
 
-      if (check.status === "error") {
-        showBlockingNotice(
-          "No se pudo verificar la sesión",
-          check.error || "Error consultando /api/auth.",
-          [
-            { label: "Reintentar", action: () => window.location.reload() },
-            { label: "Ir al Login", href: "login.html?next=control-maestro.html" }
-          ]
-        );
-        return;
-      }
+        if (check.status === "error") {
+          showBlockingNotice(
+            "No se pudo verificar la sesión",
+            check.error || "Error consultando /api/auth.",
+            [
+              { label: "Reintentar", action: () => window.location.reload() },
+              { label: "Ir al Login", href: "login.html?next=control-maestro.html" }
+            ]
+          );
+          return;
+        }
 
-      if (!check.user || check.user.rol !== "superadmin_dev") {
-        showBlockingNotice(
-          "Acceso denegado — Rol insuficiente",
-          `La cuenta ${check.user ? check.user.email : ""} no tiene rol superadmin_dev para usar Control Maestro.`,
-          [
-            { label: "Ir al Panel Administrador", href: "admin.html" },
-            {
-              label: "Cambiar de cuenta",
-              action: () => {
-                clearAuthSession();
-                window.location.replace("login.html?next=control-maestro.html");
+        if (!check.user || check.user.rol !== "superadmin_dev") {
+          showBlockingNotice(
+            "Acceso denegado — Rol insuficiente",
+            `La cuenta ${check.user ? check.user.email : ""} no tiene rol superadmin_dev para usar Control Maestro.`,
+            [
+              { label: "Ir al Panel Administrador", href: "admin.html" },
+              {
+                label: "Cambiar de cuenta",
+                action: () => {
+                  clearAuthSession();
+                  window.location.replace("login.html?next=control-maestro.html");
+                }
               }
-            }
-          ]
-        );
-        return;
+            ]
+          );
+          return;
+        }
+
+        setText("admin-user-email", check.user.email || "");
+        setText("admin-user-role", check.user.rol || "superadmin_dev");
       }
 
-      setText("admin-user-email", check.user.email || "");
-      setText("admin-user-role", check.user.rol || "superadmin_dev");
+      const lockScreen = $("global-lock-screen");
+      if (lockScreen) lockScreen.classList.add("hidden");
+
+      revealAppWrapper();
+      refreshIconsSafe();
+    } catch (err) {
+      console.error("[COFTAH CONTROL] Error de inicialización:", err);
+      showBlockingNotice(
+        "Error cargando Control Maestro",
+        err && err.message ? err.message : "Ocurrió un fallo inesperado al iniciar la vista.",
+        [
+          { label: "Reintentar", action: () => window.location.reload() },
+          { label: "Ir al Login", href: "login.html?next=control-maestro.html" }
+        ]
+      );
     }
-
-    // Asegurar que la pantalla de bloqueo global no oculte el propio Control Maestro
-    const lockScreen = $("global-lock-screen");
-    if (lockScreen) lockScreen.classList.add("hidden");
-
-    revealAppWrapper();
-    refreshIconsSafe();
   }
 
   // ==========================================================================
@@ -874,7 +972,9 @@
       if (!fileInput || !fileInput.files || !fileInput.files[0]) return;
       const reader = new FileReader();
       reader.onload = async (ev) => {
-        await CoftahTemplates.setCustomBackground(getRole(), docType, ev.target.result);
+        if (window.CoftahTemplates && typeof CoftahTemplates.setCustomBackground === "function") {
+          await CoftahTemplates.setCustomBackground(getRole(), docType, ev.target.result);
+        }
         refreshLivePreview();
         showBanner(
           "success",
@@ -889,20 +989,28 @@
     if (credInput) credInput.addEventListener("change", () => readAndApply(credInput, "cred"));
     if (certClear) {
       certClear.addEventListener("click", () => {
-        CoftahTemplates.clearCustomBackground(getRole(), "cert");
+        if (window.CoftahTemplates && typeof CoftahTemplates.clearCustomBackground === "function") {
+          CoftahTemplates.clearCustomBackground(getRole(), "cert");
+        }
         refreshLivePreview();
       });
     }
     if (credClear) {
       credClear.addEventListener("click", () => {
-        CoftahTemplates.clearCustomBackground(getRole(), "cred");
+        if (window.CoftahTemplates && typeof CoftahTemplates.clearCustomBackground === "function") {
+          CoftahTemplates.clearCustomBackground(getRole(), "cred");
+        }
         refreshLivePreview();
       });
     }
     if (overlayToggle) {
-      overlayToggle.checked = CoftahTemplates.getCleanOverlayMode();
+      if (window.CoftahTemplates && typeof CoftahTemplates.getCleanOverlayMode === "function") {
+        overlayToggle.checked = CoftahTemplates.getCleanOverlayMode();
+      }
       overlayToggle.addEventListener("change", () => {
-        CoftahTemplates.setCleanOverlayMode(overlayToggle.checked);
+        if (window.CoftahTemplates && typeof CoftahTemplates.setCleanOverlayMode === "function") {
+          CoftahTemplates.setCleanOverlayMode(overlayToggle.checked);
+        }
         refreshLivePreview();
       });
     }
@@ -912,88 +1020,103 @@
   // 9. PÁGINA DEL PANEL ADMINISTRADOR (admin.html)
   // ==========================================================================
   async function initAdminPage() {
-    const status = await checkSystemStatusSafe();
-    if (!status.online) return;
-
-    if (!isLocalFile()) {
-      const token = readAuthToken();
-      if (!token) {
-        window.location.replace("login.html?next=admin.html");
+    try {
+      const status = await checkSystemStatusSafe();
+      if (!status.online) {
+        hideAuthLoadingOverlays();
         return;
       }
 
-      const check = await validateSessionOnServer(token);
-
-      if (check.status === "invalid" || check.status === "missing") {
-        clearAuthSession();
-        window.location.replace("login.html?next=admin.html");
-        return;
-      }
-
-      if (check.status === "error") {
-        showBlockingNotice(
-          "No se pudo verificar la sesión",
-          check.error || "Error consultando /api/auth.",
-          [
-            { label: "Reintentar", action: () => window.location.reload() },
-            { label: "Ir al Login", href: "login.html?next=admin.html" }
-          ]
-        );
-        return;
-      }
-
-      setText("admin-user-email", check.user.email || "");
-      setText("admin-user-role", check.user.rol || "admin");
-    }
-
-    revealAppWrapper();
-
-    const btnLoadTest = $("btn-load-test-batch");
-    const btnProcess = $("btn-process-batch");
-    const btnPdf = $("btn-export-pdf");
-    const btnZip = $("btn-export-zip");
-    const btnLogout = $("btn-logout");
-    const fileInput = $("excel-file-input");
-
-    if (btnLoadTest) btnLoadTest.addEventListener("click", loadTestBatch);
-    if (btnProcess) btnProcess.addEventListener("click", processAndSaveBatch);
-    if (btnPdf) btnPdf.addEventListener("click", handleExportPDF);
-    if (btnZip) btnZip.addEventListener("click", handleExportZIP);
-
-    if (btnLogout) {
-      btnLogout.addEventListener("click", async () => {
-        clearAuthSession();
-        if (window.CoftahCore && typeof CoftahCore.signOut === "function") {
-          try {
-            await CoftahCore.signOut();
-          } catch (_) {}
+      if (!isLocalFile()) {
+        const token = readAuthToken();
+        if (!token) {
+          window.location.replace("login.html?next=admin.html");
+          return;
         }
-        window.location.replace("login.html");
-      });
-    }
 
-    if (fileInput) {
-      fileInput.addEventListener("change", async () => {
-        const file = fileInput.files && fileInput.files[0];
-        if (!file) return;
-        try {
-          parsedRows = await parseExcelFile(file);
-          activePreviewIndex = 0;
-          refreshLivePreview();
-          setText("batch-count-label", `${parsedRows.length} filas listas`);
-          showBanner(
-            "info",
-            `Archivo "${file.name}" leído: ${parsedRows.length} registros listos para guardar.`
+        const check = await validateSessionOnServer(token);
+
+        if (check.status === "invalid" || check.status === "missing") {
+          clearAuthSession();
+          window.location.replace("login.html?next=admin.html");
+          return;
+        }
+
+        if (check.status === "error") {
+          showBlockingNotice(
+            "No se pudo verificar la sesión",
+            check.error || "Error consultando /api/auth.",
+            [
+              { label: "Reintentar", action: () => window.location.reload() },
+              { label: "Ir al Login", href: "login.html?next=admin.html" }
+            ]
           );
-        } catch (err) {
-          showBanner("error", err.message || "No se pudo leer el archivo Excel.");
+          return;
         }
-      });
-    }
 
-    bindBackgroundEditor();
-    refreshLivePreview();
-    refreshIconsSafe();
+        setText("admin-user-email", check.user.email || "");
+        setText("admin-user-role", check.user.rol || "admin");
+      }
+
+      revealAppWrapper();
+
+      const btnLoadTest = $("btn-load-test-batch");
+      const btnProcess = $("btn-process-batch");
+      const btnPdf = $("btn-export-pdf");
+      const btnZip = $("btn-export-zip");
+      const btnLogout = $("btn-logout");
+      const fileInput = $("excel-file-input");
+
+      if (btnLoadTest) btnLoadTest.addEventListener("click", loadTestBatch);
+      if (btnProcess) btnProcess.addEventListener("click", processAndSaveBatch);
+      if (btnPdf) btnPdf.addEventListener("click", handleExportPDF);
+      if (btnZip) btnZip.addEventListener("click", handleExportZIP);
+
+      if (btnLogout) {
+        btnLogout.addEventListener("click", async () => {
+          clearAuthSession();
+          if (window.CoftahCore && typeof CoftahCore.signOut === "function") {
+            try {
+              await CoftahCore.signOut();
+            } catch (_) {}
+          }
+          window.location.replace("login.html");
+        });
+      }
+
+      if (fileInput) {
+        fileInput.addEventListener("change", async () => {
+          const file = fileInput.files && fileInput.files[0];
+          if (!file) return;
+          try {
+            parsedRows = await parseExcelFile(file);
+            activePreviewIndex = 0;
+            refreshLivePreview();
+            setText("batch-count-label", `${parsedRows.length} filas listas`);
+            showBanner(
+              "info",
+              `Archivo "${file.name}" leído: ${parsedRows.length} registros listos para guardar.`
+            );
+          } catch (err) {
+            showBanner("error", err.message || "No se pudo leer el archivo Excel.");
+          }
+        });
+      }
+
+      bindBackgroundEditor();
+      refreshLivePreview();
+      refreshIconsSafe();
+    } catch (err) {
+      console.error("[COFTAH ADMIN] Error de inicialización:", err);
+      showBlockingNotice(
+        "Error cargando el Panel Administrador",
+        err && err.message ? err.message : "Ocurrió un fallo inesperado al iniciar la vista.",
+        [
+          { label: "Reintentar", action: () => window.location.reload() },
+          { label: "Ir al Login", href: "login.html?next=admin.html" }
+        ]
+      );
+    }
   }
 
   // ==========================================================================

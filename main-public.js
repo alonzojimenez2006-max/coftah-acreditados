@@ -4,7 +4,8 @@
  * Arquitectura: Neon PostgreSQL + Vercel Serverless (/api/public)
  * Gestiona la lógica de:
  *   1) index.html      -> Buscador corporativo por cédula, nombre, perfil y estado.
- *   2) expediente.html -> Vista oficial al escanear el código QR (?exp=&cert=).
+ *   2) expediente.html -> Vista oficial al escanear el QR (muestra Código de
+ *                         Certificado, Código de Credencial y datos de registro).
  * Requiere: coftah-core.js
  * ============================================================================
  */
@@ -13,13 +14,11 @@
   "use strict";
 
   const PAGE_SIZE = 20;
+  const MIN_QUERY_LENGTH = 3;
   let currentPage = 1;
   let totalPages = 1;
   let searchDebounceTimer = null;
 
-  // ==========================================================================
-  // UTILIDADES INTERNAS
-  // ==========================================================================
   function sortCoursesNewestFirst(cursos) {
     if (!Array.isArray(cursos)) return [];
     return [...cursos].sort((a, b) => {
@@ -28,6 +27,15 @@
       if (db !== da) return db - da;
       return String(b.id_certificado || "").localeCompare(String(a.id_certificado || ""));
     });
+  }
+
+  function buildRegistroMetaText(c) {
+    const parts = [];
+    if (c.codigo_curso) parts.push(`Código: ${c.codigo_curso}`);
+    if (c.numero_libro) parts.push(`Libro N.º ${c.numero_libro}`);
+    if (c.numero_folio) parts.push(`Folio N.º ${c.numero_folio}`);
+    if (c.facilitador) parts.push(`Facilitador: ${c.facilitador}`);
+    return parts.join(" • ");
   }
 
   // ==========================================================================
@@ -69,7 +77,7 @@
     `;
   }
 
-  function renderDirectoryRows(participants, totalCount) {
+  function renderDirectoryRows(participants, totalCount, totalCapped = false) {
     const tbody = document.getElementById("search-results-tbody");
     const countEl = document.getElementById("search-results-count");
     const pagination = document.getElementById("pagination-controls");
@@ -92,9 +100,10 @@
     totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
     const startIdx = (currentPage - 1) * PAGE_SIZE + 1;
     const endIdx = Math.min(totalCount, currentPage * PAGE_SIZE);
+    const totalLabel = totalCapped ? `${totalCount}+` : String(totalCount);
 
     if (countEl) {
-      countEl.textContent = `Mostrando ${startIdx}–${endIdx} de ${totalCount} participantes acreditados`;
+      countEl.textContent = `Mostrando ${startIdx}–${endIdx} de ${totalLabel} participantes acreditados`;
     }
 
     tbody.innerHTML = "";
@@ -168,9 +177,13 @@
     const roleFilter = document.getElementById("search-role-filter")?.value || "ALL";
     const statusFilter = document.getElementById("search-status-filter")?.value || "ALL";
 
-    // Protección anti-extracción masiva: exige al menos 2 caracteres o un filtro activo
-    if (rawQuery.length > 0 && rawQuery.length < 2 && roleFilter === "ALL" && statusFilter === "ALL") {
-      if (countEl) countEl.textContent = "Escriba al menos 2 caracteres para buscar.";
+    if (
+      rawQuery.length > 0 &&
+      rawQuery.length < MIN_QUERY_LENGTH &&
+      roleFilter === "ALL" &&
+      statusFilter === "ALL"
+    ) {
+      if (countEl) countEl.textContent = `Escriba al menos ${MIN_QUERY_LENGTH} caracteres para buscar.`;
       return;
     }
 
@@ -201,7 +214,11 @@
         method: "GET"
       });
 
-      renderDirectoryRows(res.participants || [], Number(res.total || 0));
+      renderDirectoryRows(
+        res.participants || [],
+        Number(res.total || 0),
+        Boolean(res.totalCapped)
+      );
     } catch (err) {
       if (err.status === 503 && err.payload?.config) {
         CoftahCore.applyGlobalLockScreen(err.payload.config);
@@ -341,10 +358,14 @@
       }
 
       const st = CoftahCore.evaluateCourseStatus(highlighted.fecha_vencimiento);
+      const credHighlight = highlighted.codigo_credencial
+        ? ` • Credencial: ${highlighted.codigo_credencial}`
+        : "";
+
       document.getElementById("qr-highlighted-label").textContent = highlightLabel;
       document.getElementById("qr-highlighted-course").textContent = highlighted.nombre_curso;
       document.getElementById("qr-highlighted-meta").textContent =
-        `Código: ${highlighted.id_certificado} • Emitido: ${CoftahCore.formatDateDMY(
+        `Certificado: ${highlighted.id_certificado}${credHighlight} • Emitido: ${CoftahCore.formatDateDMY(
           highlighted.fecha_emision,
           "—"
         )} • Duración: ${highlighted.horas_academicas} Horas Académicas`;
@@ -372,6 +393,10 @@
         const isScanned =
           scannedCertId &&
           String(c.id_certificado).toUpperCase() === String(scannedCertId).toUpperCase();
+        const registroExtra = buildRegistroMetaText(c);
+        const credCodeLabel = c.codigo_credencial
+          ? CoftahCore.escapeHtml(c.codigo_credencial)
+          : "No asignado";
 
         const card = document.createElement("div");
         card.className = isScanned
@@ -392,15 +417,25 @@
                     : ""
                 }
               </h4>
-              <p class="text-xs text-slate-500 mt-0.5">
-                Código: <span class="font-mono font-semibold text-slate-700">${CoftahCore.escapeHtml(
-                  c.id_certificado
-                )}</span> &bull;
-                Fecha Emisión: <strong>${CoftahCore.escapeHtml(
+              <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+                <span class="px-2 py-0.5 rounded-md bg-coftah-light text-coftah-navy font-mono text-[11px] font-bold">
+                  Certificado: ${CoftahCore.escapeHtml(c.id_certificado)}
+                </span>
+                <span class="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 font-mono text-[11px] font-bold">
+                  Credencial: ${credCodeLabel}
+                </span>
+              </div>
+              <p class="text-xs text-slate-500 mt-1">
+                Emisión: <strong>${CoftahCore.escapeHtml(
                   CoftahCore.formatDateDMY(c.fecha_emision, "—")
                 )}</strong> &bull;
                 Intensidad: <strong>${CoftahCore.escapeHtml(c.horas_academicas)} horas</strong>
               </p>
+              ${
+                registroExtra
+                  ? `<p class="text-[11px] text-slate-500 mt-0.5">${CoftahCore.escapeHtml(registroExtra)}</p>`
+                  : ""
+              }
             </div>
           </div>
           <div class="shrink-0">
@@ -489,7 +524,7 @@
   }
 
   // ==========================================================================
-  // ARRANQUE PRINCIPAL (VERIFICA KILL SWITCH ANTES DE EJECUTAR NADA)
+  // ARRANQUE PRINCIPAL
   // ==========================================================================
   window.addEventListener("DOMContentLoaded", async () => {
     const page = document.body?.dataset?.page || "";

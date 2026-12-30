@@ -4,11 +4,10 @@
  * Archivo: main-admin.js
  * Páginas gestionadas:
  *   - login.html           -> Autenticación y redirección por rol / ?next=
- *   - admin.html           -> Carga masiva Excel (10 cols), vista previa
- *                             horizontal (1100x850), selector de esquina QR
- *                             y exportación PDF/ZIP
- *   - control-maestro.html -> Puerta integrada superadmin_dev, estado en vivo
- *                             y controles Kill Switch (/api/control)
+ *   - admin.html           -> Carga masiva Excel (16 cols), vista previa limpia
+ *                             horizontal (1100x850) y credencial (420x660),
+ *                             selector de esquina QR, fondos y exportación PDF/ZIP
+ *   - control-maestro.html -> Puerta integrada superadmin_dev y Kill Switch
  * Requiere: coftah-core.js (y motor-plantillas.js + XLSX en admin.html)
  * ============================================================================
  */
@@ -17,12 +16,14 @@
   "use strict";
 
   const CHUNK_SIZE = 200;
+  const RECOMMENDED_EXPORT_LIMIT = 150;
   const TOKEN_KEYS = ["coftah_auth_token", "coftah_token"];
   const USER_KEYS = ["coftah_auth_user", "coftah_user"];
 
   let parsedRows = [];
   let savedRows = [];
   let activePreviewIndex = 0;
+  let pasteDebounceTimer = null;
 
   let currentControlState = {
     estado: "ONLINE",
@@ -42,6 +43,10 @@
   function setText(id, text) {
     const el = $(id);
     if (el) el.textContent = text;
+  }
+
+  function getPasteTextarea() {
+    return $("excel-paste-area") || $("excel-paste-input") || $("batch-input");
   }
 
   function detectCurrentPage() {
@@ -236,6 +241,7 @@
 
   function hideAuthLoadingOverlays() {
     const knownIds = [
+      "auth-guard-screen",
       "auth-loading",
       "auth-loader",
       "auth-loading-overlay",
@@ -265,7 +271,6 @@
     const textRe =
       /verificando credenciales|validando sesi[oó]n|verificando sesi[oó]n|verificando acceso|verificando permisos/i;
 
-    const candidates = [];
     document.querySelectorAll("div, section").forEach((el) => {
       if (
         el.id === "app-wrapper" ||
@@ -290,20 +295,16 @@
         el.parentElement === document.body;
 
       if (isOverlay) {
-        candidates.push(el);
+        el.classList.add("hidden");
+        el.style.display = "none";
       }
-    });
-
-    candidates.forEach((el) => {
-      el.classList.add("hidden");
-      el.style.display = "none";
     });
   }
 
   function revealAppWrapper() {
     hideAuthLoadingOverlays();
 
-    const wrapperIds = [
+    [
       "app-wrapper",
       "admin-wrapper",
       "admin-app",
@@ -313,15 +314,11 @@
       "control-app",
       "control-main",
       "control-content"
-    ];
-
-    wrapperIds.forEach((id) => {
+    ].forEach((id) => {
       const el = $(id);
       if (el) {
         el.classList.remove("hidden");
-        if (el.style.display === "none") {
-          el.style.display = "";
-        }
+        if (el.style.display === "none") el.style.display = "";
       }
     });
   }
@@ -380,7 +377,7 @@
   }
 
   function showBanner(type, message) {
-    const box = $("admin-feedback-box") || $("upload-status-box") || $("batch-status-msg");
+    const box = $("batch-status-msg") || $("admin-feedback-box") || $("upload-status-box");
     if (!box) {
       if (type === "error") console.error("[COFTAH ADMIN]", message);
       return;
@@ -408,13 +405,16 @@
   }
 
   function updateProgress(percent, label) {
-    const bar = $("upload-progress-bar") || $("progress-bar");
-    const text = $("upload-progress-text") || $("progress-text");
-    const wrap = $("upload-progress-wrapper") || $("progress-container");
+    const wrap = $("batch-progress-wrapper") || $("upload-progress-wrapper") || $("progress-container");
+    const bar = $("batch-progress-bar") || $("upload-progress-bar") || $("progress-bar");
+    const text = $("batch-progress-text") || $("upload-progress-text") || $("progress-text");
+    const pctEl = $("batch-progress-percent");
+
     if (wrap) wrap.classList.remove("hidden");
     const clamped = Math.max(0, Math.min(100, Math.round(percent)));
     if (bar) bar.style.width = `${clamped}%`;
     if (text) text.textContent = label || `${clamped}%`;
+    if (pctEl) pctEl.textContent = `${clamped}%`;
   }
 
   // ==========================================================================
@@ -807,22 +807,14 @@
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
       let res = await fetchWithTimeout(
         "/api/control",
-        {
-          method: "POST",
-          headers,
-          body: JSON.stringify(payload)
-        },
+        { method: "POST", headers, body: JSON.stringify(payload) },
         12000
       );
 
       if (res.status === 405) {
         res = await fetchWithTimeout(
           "/api/control",
-          {
-            method: "PUT",
-            headers,
-            body: JSON.stringify(payload)
-          },
+          { method: "PUT", headers, body: JSON.stringify(payload) },
           12000
         );
       }
@@ -830,11 +822,7 @@
       if (res.status === 405) {
         res = await fetchWithTimeout(
           "/api/control",
-          {
-            method: "PATCH",
-            headers,
-            body: JSON.stringify(payload)
-          },
+          { method: "PATCH", headers, body: JSON.stringify(payload) },
           12000
         );
       }
@@ -877,7 +865,6 @@
   async function initControlMaestroPage() {
     revealAppWrapper();
 
-    // 1. Enlazar botón para mostrar/ocultar clave maestra
     const toggleBtn = $("toggle-dev-password");
     const passInput = $("dev-password");
     if (toggleBtn && passInput) {
@@ -891,7 +878,6 @@
       });
     }
 
-    // 2. Enlazar formulario integrado de acceso Root (#dev-login-form)
     const devForm = $("dev-login-form");
     const emailInput = $("dev-email");
     const submitBtn = $("btn-dev-login");
@@ -917,10 +903,7 @@
         try {
           const res = await fetchWithTimeout(
             "/api/auth",
-            {
-              method: "POST",
-              body: JSON.stringify({ email, password })
-            },
+            { method: "POST", body: JSON.stringify({ email, password }) },
             12000
           );
 
@@ -956,7 +939,6 @@
       });
     }
 
-    // 3. Enlazar botón Salir
     const logoutBtn = $("btn-dev-logout");
     if (logoutBtn) {
       logoutBtn.addEventListener("click", async () => {
@@ -972,7 +954,6 @@
       });
     }
 
-    // 4. Enlazar botones del Kill Switch y textos de bloqueo
     const btnOn = $("btn-power-on");
     const btnOff = $("btn-power-off");
     const btnSave = $("btn-save-lock-texts");
@@ -1008,10 +989,8 @@
       });
     }
 
-    // 5. Consultar estado real del sistema (/api/status)
     loadControlStatusFromServer(true);
 
-    // 6. Si ya existe sesión activa en este navegador, comprobar si es superadmin_dev
     if (!isLocalFile()) {
       const token = readAuthToken();
       if (token) {
@@ -1041,8 +1020,49 @@
   }
 
   // ==========================================================================
-  // 5. PARSEO DE EXCEL (10 COLUMNAS: TAB, COMA, PUNTO Y COMA O .XLSX)
+  // 5. PARSEO DE EXCEL (16 COLUMNAS: TAB, COMA, PUNTO Y COMA O .XLSX)
   // ==========================================================================
+  function pad2(n) {
+    return String(n).padStart(2, "0");
+  }
+
+  function toIsoDateSafe(rawVal) {
+    if (rawVal === undefined || rawVal === null || rawVal === "") return "";
+
+    if (rawVal instanceof Date && !Number.isNaN(rawVal.getTime())) {
+      // SheetJS cellDates suele crear fechas en UTC cercano a medianoche
+      const d = new Date(rawVal.getTime() + 12 * 3600 * 1000);
+      return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+    }
+
+    if (typeof rawVal === "number" && rawVal > 20000 && rawVal < 80000) {
+      const utcMs = Math.round((rawVal - 25569) * 86400 * 1000);
+      const d = new Date(utcMs + 12 * 3600 * 1000);
+      return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+    }
+
+    const str = String(rawVal).trim();
+    if (!str || /^permanente$/i.test(str) || str === "-" || str === "—") return "";
+
+    const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (iso) return `${iso[1]}-${pad2(iso[2])}-${pad2(iso[3])}`;
+
+    const lat = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    if (lat) return `${lat[3]}-${pad2(lat[2])}-${pad2(lat[1])}`;
+
+    if (window.CoftahCore && typeof CoftahCore.toISODate === "function") {
+      return CoftahCore.toISODate(str) || "";
+    }
+    return "";
+  }
+
+  function isoToDmy(isoStr, fallback = "") {
+    if (!isoStr) return fallback;
+    const m = String(isoStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (!m) return fallback;
+    return `${m[3]}/${m[2]}/${m[1]}`;
+  }
+
   function splitLineSmart(line) {
     if (line.includes("\t")) return line.split("\t");
     if (line.includes(";")) return line.split(";");
@@ -1060,27 +1080,40 @@
     );
   }
 
+  function getForcedProfileMode() {
+    const sel = $("admin-template-mode");
+    const val = sel ? String(sel.value || "AUTO").trim() : "AUTO";
+    return val && val !== "AUTO" ? val : "";
+  }
+
   function mapRawColumnsToRow(cols, idx) {
-    const get = (i) => String(cols[i] !== undefined && cols[i] !== null ? cols[i] : "").trim();
+    const rawAt = (i) => (cols[i] !== undefined && cols[i] !== null ? cols[i] : "");
+    const get = (i) => String(rawAt(i)).trim();
 
     const cedulaRaw = get(0);
     const nombre = get(1);
     if (!cedulaRaw || !nombre) return null;
 
+    const forcedProfile = getForcedProfileMode();
     const cedula = CoftahCore.normalizeCedula(cedulaRaw);
-    const perfil = get(2) || "Operador";
+    const perfil = forcedProfile || get(2) || "Operador";
     const formacion = get(3) || "Formación Integral COFTAH";
     const horas = Math.max(1, parseInt(get(4) || "8", 10) || 8);
 
-    const emisionRaw = get(5);
-    const vencimientoRaw = get(6);
-    const fechaEmisionISO =
-      CoftahCore.toISODate(emisionRaw) || new Date().toISOString().slice(0, 10);
-    const fechaVencimientoISO = CoftahCore.toISODate(vencimientoRaw) || "";
+    const todayISO = new Date().toISOString().slice(0, 10);
+    const fechaEmisionISO = toIsoDateSafe(rawAt(5)) || todayISO;
+    const fechaVencimientoISO = toIsoDateSafe(rawAt(6)) || "";
 
     const codigo = get(7) || CoftahCore.generateCertificateCode(idx);
     const codigoCredencial = get(8) || "";
     const ubicacion = get(9) || "";
+
+    const fechaInicioISO = toIsoDateSafe(rawAt(10)) || fechaEmisionISO;
+    const fechaCulminacionISO = toIsoDateSafe(rawAt(11)) || fechaEmisionISO;
+    const codigoCurso = get(12) || "";
+    const numeroLibro = get(13) || "";
+    const numeroFolio = get(14) || "";
+    const facilitador = get(15) || "";
 
     return {
       cedula,
@@ -1088,15 +1121,21 @@
       perfil,
       formacion,
       horas,
-      emision: CoftahCore.formatDateDMY(fechaEmisionISO),
-      vencimiento: fechaVencimientoISO
-        ? CoftahCore.formatDateDMY(fechaVencimientoISO)
-        : "Permanente",
+      emision: isoToDmy(fechaEmisionISO),
+      vencimiento: fechaVencimientoISO ? isoToDmy(fechaVencimientoISO) : "Permanente",
       fecha_emision_iso: fechaEmisionISO,
       fecha_vencimiento_iso: fechaVencimientoISO,
       codigo,
       codigo_credencial: codigoCredencial,
       ubicacion,
+      fecha_inicio: isoToDmy(fechaInicioISO),
+      fecha_culminacion: isoToDmy(fechaCulminacionISO),
+      fecha_inicio_iso: fechaInicioISO,
+      fecha_culminacion_iso: fechaCulminacionISO,
+      codigo_curso: codigoCurso,
+      numero_libro: numeroLibro,
+      numero_folio: numeroFolio,
+      facilitador,
       hash: `COF-PREVIEW-${idx + 1}`
     };
   }
@@ -1140,17 +1179,33 @@
   }
 
   // ==========================================================================
-  // 6. VISTA PREVIA EN VIVO Y DATOS DE PRUEBA (10 COLUMNAS)
+  // 6. VISTA PREVIA EN VIVO Y DATOS DE PRUEBA (16 COLUMNAS)
   // ==========================================================================
+  function getActivePreviewProfile() {
+    const prevSel = $("preview-template-select");
+    const bgSel = $("bg-editor-role");
+    return (prevSel && prevSel.value) || (bgSel && bgSel.value) || "";
+  }
+
   function getSamplePreviewRow() {
     const source = savedRows.length > 0 ? savedRows : parsedRows;
+    const selectedProfile = getActivePreviewProfile();
+
     if (source.length > 0) {
-      return source[Math.min(activePreviewIndex, source.length - 1)];
+      const baseRow = source[Math.min(activePreviewIndex, source.length - 1)];
+      if (selectedProfile && baseRow.perfil.toLowerCase() !== selectedProfile.toLowerCase()) {
+        const matchByRole = source.find(
+          (r) => String(r.perfil || "").toLowerCase() === selectedProfile.toLowerCase()
+        );
+        return matchByRole || { ...baseRow, perfil: selectedProfile };
+      }
+      return baseRow;
     }
+
     return {
       cedula: "V-16251498",
       nombre: "Robert Martínez",
-      perfil: "Operador",
+      perfil: selectedProfile || "Operador",
       formacion:
         "CERTIFICACION INTERNACIONAL EN CONTROL DE ENERGIAS PELIGROSAS (ANSI/ASSP Z244.1-20) (LOCK OUT TAG OUT)",
       horas: 8,
@@ -1158,9 +1213,17 @@
       vencimiento: "17/11/2027",
       fecha_emision_iso: "2026-11-17",
       fecha_vencimiento_iso: "2027-11-17",
-      codigo: "CERT-2026-00145",
+      codigo: "CERT/50932-SEG-AC-013",
       codigo_credencial: "CRED-2026-00145",
       ubicacion: "Anaco, edo. Anzoátegui - Venezuela",
+      fecha_inicio: "17/12/2026",
+      fecha_culminacion: "17/12/2026",
+      fecha_inicio_iso: "2026-12-17",
+      fecha_culminacion_iso: "2026-12-17",
+      codigo_curso: "SEG-AC-013",
+      numero_libro: "23",
+      numero_folio: "091",
+      facilitador: "Rafael Marín.",
       hash: "COF-DEMO2026-RM"
     };
   }
@@ -1172,23 +1235,24 @@
   }
 
   function loadTestBatch() {
-    const textarea = $("excel-paste-input") || $("batch-input");
+    const textarea = getPasteTextarea();
     const sample = [
-      "CEDULA\tNOMBRE\tPERFIL\tFORMACION\tHORAS\tEMISION\tVENCIMIENTO\tCOD_CERTIFICADO\tCOD_CREDENCIAL\tUBICACION",
-      "V-16251498\tRobert Martínez\tOperador\tControl de Energías Peligrosas (LOTO)\t8\t17/11/2026\t17/11/2027\tCERT-2026-00145\tCRED-2026-00145\tAnaco, edo. Anzoátegui - Venezuela",
-      "V-18452910\tCarlos Eduardo Méndez\tOperador\tSeguridad en Espacios Confinados\t16\t20/11/2026\t20/11/2027\tCERT-2026-00146\tCRED-2026-00146\tMaturín, edo. Monagas - Venezuela",
-      "V-20112233\tMaría Fernanda Gómez\tSupervisor\tSupervisor de Seguridad Industrial H2S\t24\t22/11/2026\t22/11/2027\tCERT-2026-00147\tCRED-2026-00147\tMaturín, edo. Monagas - Venezuela",
-      "V-15998877\tJosé Gregorio Rivas\tEspecialista H2S\tManejo Defensivo y Seguridad Vial\t12\t25/11/2026\t25/11/2027\tCERT-2026-00148\tCRED-2026-00148\tEl Tigre, edo. Anzoátegui - Venezuela"
+      "CEDULA\tNOMBRE\tPERFIL\tFORMACION\tHORAS\tEMISION\tVENCIMIENTO\tCOD_CERTIFICADO\tCOD_CREDENCIAL\tUBICACION\tFECHA_INICIO\tFECHA_CULMINACION\tCODIGO_CURSO\tLIBRO_NO\tFOLIO_NO\tFACILITADOR",
+      "V-16251498\tRobert Martínez\tOperador\tCERTIFICACION INTERNACIONAL EN CONTROL DE ENERGIAS PELIGROSAS (ANSI/ASSP Z244.1-20) (LOCK OUT TAG OUT)\t8\t17/11/2026\t17/11/2027\tCERT/50932-SEG-AC-013\tCRED-2026-00145\tAnaco, edo. Anzoátegui - Venezuela\t17/12/2026\t17/12/2026\tSEG-AC-013\t23\t091\tRafael Marín.",
+      "V-18452910\tCarlos Eduardo Méndez\tOperador\tSEGURIDAD EN ESPACIOS CONFINADOS\t16\t20/11/2026\t20/11/2027\tCERT/50933-SEG-AC-014\tCRED-2026-00146\tMaturín, edo. Monagas - Venezuela\t19/11/2026\t20/11/2026\tSEG-AC-014\t23\t092\tRafael Marín.",
+      "V-20112233\tMaría Fernanda Gómez\tSupervisor\tSUPERVISOR DE SEGURIDAD INDUSTRIAL H2S\t24\t22/11/2026\t22/11/2027\tCERT/50934-H2S-SP-008\tCRED-2026-00147\tMaturín, edo. Monagas - Venezuela\t20/11/2026\t22/11/2026\tH2S-SP-008\t24\t015\tCarlos Salazar.",
+      "V-15998877\tJosé Gregorio Rivas\tEspecialista H2S\tMANEJO DEFENSIVO Y SEGURIDAD VIAL\t12\t25/11/2026\t25/11/2027\tCERT/50935-VIA-OP-021\tCRED-2026-00148\tEl Tigre, edo. Anzoátegui - Venezuela\t24/11/2026\t25/11/2026\tVIA-OP-021\t24\t016\tLuis Quijada."
     ].join("\n");
 
     if (textarea) textarea.value = sample;
     parsedRows = parseTextareaBatch(sample);
+    savedRows = [];
     activePreviewIndex = 0;
     refreshLivePreview();
     setText("batch-count-label", `${parsedRows.length} filas listas`);
     showBanner(
       "info",
-      `Lote de prueba cargado (${parsedRows.length} registros con 10 columnas). Pulse procesar para guardar en Neon.`
+      `Lote de prueba cargado (${parsedRows.length} registros con 16 columnas). Pulse "Procesar Tabla y Guardar en Nube" para registrar en Neon.`
     );
   }
 
@@ -1196,7 +1260,7 @@
   // 7. ENVÍO POR BLOQUES A POST /api/admin (NEON POSTGRESQL)
   // ==========================================================================
   async function processAndSaveBatch() {
-    const textarea = $("excel-paste-input") || $("batch-input");
+    const textarea = getPasteTextarea();
     if (textarea && textarea.value.trim()) {
       parsedRows = parseTextareaBatch(textarea.value);
     }
@@ -1204,15 +1268,15 @@
     if (parsedRows.length === 0) {
       showBanner(
         "error",
-        "No hay filas válidas para procesar. Pegue su tabla de Excel (10 columnas) o cargue un archivo."
+        "No hay filas válidas para procesar. Pegue su tabla de Excel (16 columnas) o cargue un archivo."
       );
       return;
     }
 
-    if (parsedRows.length > 150) {
+    if (parsedRows.length > RECOMMENDED_EXPORT_LIMIT) {
       showBanner(
         "info",
-        `Lote grande detectado (${parsedRows.length} registros). Se guardará en Neon por bloques; para descargar PDF/ZIP se recomienda trabajar en tandas de hasta 150.`
+        `Lote grande detectado (${parsedRows.length} registros). Se guardará en Neon por bloques; para descargar PDF/ZIP se recomienda trabajar en tandas de hasta ${RECOMMENDED_EXPORT_LIMIT}.`
       );
     }
 
@@ -1249,7 +1313,13 @@
             fecha_vencimiento_iso: r.fecha_vencimiento_iso,
             codigo: r.codigo,
             codigo_credencial: r.codigo_credencial,
-            ubicacion: r.ubicacion
+            ubicacion: r.ubicacion,
+            fecha_inicio_iso: r.fecha_inicio_iso,
+            fecha_culminacion_iso: r.fecha_culminacion_iso,
+            codigo_curso: r.codigo_curso,
+            numero_libro: r.numero_libro,
+            numero_folio: r.numero_folio,
+            facilitador: r.facilitador
           }))
         };
 
@@ -1306,40 +1376,87 @@
   // ==========================================================================
   // 8. EXPORTACIONES, EDITOR DE FONDOS Y SELECTOR DE ESQUINA DEL QR
   // ==========================================================================
+  function getExportableRows() {
+    if (savedRows.length > 0) return savedRows;
+    const textarea = getPasteTextarea();
+    if (textarea && textarea.value.trim()) {
+      parsedRows = parseTextareaBatch(textarea.value);
+    }
+    return parsedRows;
+  }
+
+  function setExportButtonsDisabled(disabled) {
+    ["btn-download-pdf", "btn-export-pdf", "btn-download-zip", "btn-export-zip"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = disabled;
+    });
+  }
+
   async function handleExportPDF() {
-    const rows = savedRows.length > 0 ? savedRows : parsedRows;
+    const rows = getExportableRows();
     if (rows.length === 0) {
-      showBanner("error", "Primero cargue y procese un lote para poder exportar el PDF.");
+      showBanner("error", "Primero cargue o pegue un lote (y guárdelo en Neon para QR reales) antes de exportar el PDF.");
       return;
     }
+    if (rows.length > RECOMMENDED_EXPORT_LIMIT) {
+      const ok = window.confirm(
+        `Este lote tiene ${rows.length} certificados. Para evitar que el navegador se quede sin memoria se recomiendan tandas de hasta ${RECOMMENDED_EXPORT_LIMIT}. ¿Desea continuar igualmente?`
+      );
+      if (!ok) return;
+    }
+
+    setExportButtonsDisabled(true);
     try {
       updateProgress(0, "Generando PDF horizontal consolidado...");
       await CoftahTemplates.exportConsolidatedCertificatesPDF(rows, (done, total) => {
         updateProgress((done / total) * 100, `Exportando certificado ${done} de ${total}...`);
       });
-      showBanner("success", `PDF consolidado generado con ${rows.length} certificado(s).`);
+      const unsavedNote =
+        savedRows.length === 0
+          ? " (Aviso: aún no se ha guardado en Neon; los QR son de vista previa)."
+          : "";
+      showBanner(
+        "success",
+        `PDF consolidado generado con ${rows.length} certificado(s).${unsavedNote}`
+      );
     } catch (err) {
       showBanner("error", "Error generando el PDF consolidado: " + (err.message || err));
+    } finally {
+      setExportButtonsDisabled(false);
     }
   }
 
   async function handleExportZIP() {
-    const rows = savedRows.length > 0 ? savedRows : parsedRows;
+    const rows = getExportableRows();
     if (rows.length === 0) {
-      showBanner("error", "Primero cargue y procese un lote para poder exportar el ZIP.");
+      showBanner("error", "Primero cargue o pegue un lote (y guárdelo en Neon para QR reales) antes de exportar el ZIP.");
       return;
     }
+    if (rows.length > RECOMMENDED_EXPORT_LIMIT) {
+      const ok = window.confirm(
+        `Este lote tiene ${rows.length} credenciales. Para evitar alto consumo de RAM se recomiendan tandas de hasta ${RECOMMENDED_EXPORT_LIMIT}. ¿Desea continuar igualmente?`
+      );
+      if (!ok) return;
+    }
+
+    setExportButtonsDisabled(true);
     try {
       updateProgress(0, "Generando credenciales individuales (.ZIP)...");
       await CoftahTemplates.exportIndividualCredentialsZIP(rows, (done, total) => {
         updateProgress((done / total) * 100, `Empaquetando credencial ${done} de ${total}...`);
       });
+      const unsavedNote =
+        savedRows.length === 0
+          ? " (Aviso: aún no se ha guardado en Neon; los QR son de vista previa)."
+          : "";
       showBanner(
         "success",
-        `Archivo .ZIP generado con ${rows.length} credencial(es) individual(es).`
+        `Archivo .ZIP generado con ${rows.length} credencial(es) individual(es).${unsavedNote}`
       );
     } catch (err) {
       showBanner("error", "Error generando el archivo .ZIP: " + (err.message || err));
+    } finally {
+      setExportButtonsDisabled(false);
     }
   }
 
@@ -1365,17 +1482,17 @@
       select.className =
         "rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-sky-600 focus:outline-none";
 
-      const corners = CoftahTemplates.QR_CORNERS || {
-        "top-right": { label: "Superior derecha" },
-        "top-left": { label: "Superior izquierda" },
-        "bottom-right": { label: "Inferior derecha" },
-        "bottom-left": { label: "Inferior izquierda" }
-      };
+      const cornerOptions = [
+        ["bottom-right", "Inferior derecha (Recomendada)"],
+        ["top-right", "Superior derecha"],
+        ["top-left", "Superior izquierda"],
+        ["bottom-left", "Inferior izquierda"]
+      ];
 
-      Object.entries(corners).forEach(([key, cfg]) => {
+      cornerOptions.forEach(([key, labelText]) => {
         const opt = document.createElement("option");
         opt.value = key;
-        opt.textContent = cfg.label;
+        opt.textContent = labelText;
         select.appendChild(opt);
       });
 
@@ -1400,62 +1517,105 @@
     });
   }
 
+  function updateBackgroundStatusLabels(role) {
+    if (!window.CoftahTemplates || typeof CoftahTemplates.hasCustomBackground !== "function") return;
+    const hasCert = CoftahTemplates.hasCustomBackground(role, "cert");
+    const hasCred = CoftahTemplates.hasCustomBackground(role, "cred");
+
+    setText(
+      "bg-cert-status",
+      hasCert
+        ? `Fondo personalizado activo para ${role}.`
+        : "Sin fondo cargado (lienzo blanco limpio)."
+    );
+    setText(
+      "bg-cred-status",
+      hasCred
+        ? `Fondo personalizado activo para ${role}.`
+        : "Sin fondo cargado (lienzo blanco limpio)."
+    );
+  }
+
   function bindBackgroundEditor() {
     const roleSelect = $("bg-editor-role");
-    const certInput = $("bg-upload-cert");
-    const credInput = $("bg-upload-cred");
-    const certClear = $("bg-clear-cert");
-    const credClear = $("bg-clear-cred");
+    const previewSelect = $("preview-template-select");
+    const certInput = $("bg-cert-input") || $("bg-upload-cert");
+    const credInput = $("bg-cred-input") || $("bg-upload-cred");
+    const certClear = $("btn-clear-bg-cert") || $("bg-clear-cert");
+    const credClear = $("btn-clear-bg-cred") || $("bg-clear-cred");
     const overlayToggle = $("bg-clean-overlay-toggle");
 
     const getRole = () => (roleSelect ? roleSelect.value : "Operador");
 
+    function syncRoleSelectors(newRole) {
+      if (roleSelect && roleSelect.value !== newRole) roleSelect.value = newRole;
+      if (previewSelect && previewSelect.value !== newRole) previewSelect.value = newRole;
+      updateBackgroundStatusLabels(newRole);
+      refreshLivePreview();
+    }
+
     function readAndApply(fileInput, docType) {
       if (!fileInput || !fileInput.files || !fileInput.files[0]) return;
+      const role = getRole();
       const reader = new FileReader();
       reader.onload = async (ev) => {
         if (window.CoftahTemplates && typeof CoftahTemplates.setCustomBackground === "function") {
-          await CoftahTemplates.setCustomBackground(getRole(), docType, ev.target.result);
+          const ok = await CoftahTemplates.setCustomBackground(role, docType, ev.target.result);
+          if (!ok) {
+            showBanner("error", "No se pudo cargar la imagen seleccionada. Use PNG o JPG válido.");
+            return;
+          }
         }
-        refreshLivePreview();
-        showBanner(
-          "success",
-          `Fondo actualizado para ${getRole()} (${docType === "cert" ? "Certificado" : "Credencial"}).`
+        updateBackgroundStatusLabels(role);
+        setText(
+          "bg-editor-status",
+          `Fondo guardado para ${role} (${docType === "cert" ? "Certificado" : "Credencial"}).`
         );
+        refreshLivePreview();
       };
       reader.readAsDataURL(fileInput.files[0]);
     }
 
-    if (roleSelect) roleSelect.addEventListener("change", refreshLivePreview);
+    if (roleSelect) {
+      roleSelect.addEventListener("change", () => syncRoleSelectors(roleSelect.value));
+    }
+    if (previewSelect) {
+      previewSelect.addEventListener("change", () => syncRoleSelectors(previewSelect.value));
+    }
     if (certInput) certInput.addEventListener("change", () => readAndApply(certInput, "cert"));
     if (credInput) credInput.addEventListener("change", () => readAndApply(credInput, "cred"));
+
     if (certClear) {
       certClear.addEventListener("click", () => {
+        const role = getRole();
         if (window.CoftahTemplates && typeof CoftahTemplates.clearCustomBackground === "function") {
-          CoftahTemplates.clearCustomBackground(getRole(), "cert");
+          CoftahTemplates.clearCustomBackground(role, "cert");
         }
+        if (certInput) certInput.value = "";
+        updateBackgroundStatusLabels(role);
+        setText("bg-editor-status", `Fondo de certificado restaurado a blanco para ${role}.`);
         refreshLivePreview();
       });
     }
+
     if (credClear) {
       credClear.addEventListener("click", () => {
+        const role = getRole();
         if (window.CoftahTemplates && typeof CoftahTemplates.clearCustomBackground === "function") {
-          CoftahTemplates.clearCustomBackground(getRole(), "cred");
+          CoftahTemplates.clearCustomBackground(role, "cred");
         }
+        if (credInput) credInput.value = "";
+        updateBackgroundStatusLabels(role);
+        setText("bg-editor-status", `Fondo de credencial restaurado a blanco para ${role}.`);
         refreshLivePreview();
       });
     }
+
     if (overlayToggle) {
-      if (window.CoftahTemplates && typeof CoftahTemplates.getCleanOverlayMode === "function") {
-        overlayToggle.checked = CoftahTemplates.getCleanOverlayMode();
-      }
-      overlayToggle.addEventListener("change", () => {
-        if (window.CoftahTemplates && typeof CoftahTemplates.setCleanOverlayMode === "function") {
-          CoftahTemplates.setCleanOverlayMode(overlayToggle.checked);
-        }
-        refreshLivePreview();
-      });
+      overlayToggle.checked = true;
     }
+
+    updateBackgroundStatusLabels(getRole());
   }
 
   // ==========================================================================
@@ -1502,17 +1662,45 @@
 
       revealAppWrapper();
 
-      const btnLoadTest = $("btn-load-test-batch");
+      const btnLoadTest = $("btn-load-sample") || $("btn-load-test-batch");
       const btnProcess = $("btn-process-batch");
-      const btnPdf = $("btn-export-pdf");
-      const btnZip = $("btn-export-zip");
+      const btnPdf = $("btn-download-pdf") || $("btn-export-pdf");
+      const btnZip = $("btn-download-zip") || $("btn-export-zip");
       const btnLogout = $("btn-logout");
       const fileInput = $("excel-file-input");
+      const textarea = getPasteTextarea();
+      const modeSelect = $("admin-template-mode");
 
       if (btnLoadTest) btnLoadTest.addEventListener("click", loadTestBatch);
       if (btnProcess) btnProcess.addEventListener("click", processAndSaveBatch);
       if (btnPdf) btnPdf.addEventListener("click", handleExportPDF);
       if (btnZip) btnZip.addEventListener("click", handleExportZIP);
+
+      if (textarea) {
+        textarea.addEventListener("input", () => {
+          clearTimeout(pasteDebounceTimer);
+          pasteDebounceTimer = setTimeout(() => {
+            parsedRows = parseTextareaBatch(textarea.value);
+            savedRows = [];
+            activePreviewIndex = 0;
+            setText(
+              "batch-count-label",
+              parsedRows.length > 0 ? `${parsedRows.length} filas detectadas` : ""
+            );
+            refreshLivePreview();
+          }, 280);
+        });
+      }
+
+      if (modeSelect) {
+        modeSelect.addEventListener("change", () => {
+          if (textarea && textarea.value.trim()) {
+            parsedRows = parseTextareaBatch(textarea.value);
+            savedRows = [];
+            refreshLivePreview();
+          }
+        });
+      }
 
       if (btnLogout) {
         btnLogout.addEventListener("click", async () => {
@@ -1532,12 +1720,13 @@
           if (!file) return;
           try {
             parsedRows = await parseExcelFile(file);
+            savedRows = [];
             activePreviewIndex = 0;
             refreshLivePreview();
             setText("batch-count-label", `${parsedRows.length} filas listas`);
             showBanner(
               "info",
-              `Archivo "${file.name}" leído: ${parsedRows.length} registros listos para guardar.`
+              `Archivo "${file.name}" leído: ${parsedRows.length} registros listos para guardar en Neon.`
             );
           } catch (err) {
             showBanner("error", err.message || "No se pudo leer el archivo Excel.");

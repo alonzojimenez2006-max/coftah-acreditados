@@ -1,9 +1,10 @@
 /**
  * ============================================================================
- * COFTAH ACREDITADOS - AUTENTICACIÓN Y VERIFICACIÓN DE SESIÓN (api/auth.js)
+ * COFTAH ACREDITADOS - AUTENTICACIÓN Y SESIÓN (api/auth.js)
  * Rutas:
- *   - POST /api/auth -> Inicia sesión y devuelve token firmado + datos de rol
- *   - GET  /api/auth -> Valida que el token Bearer siga vigente y activo
+ *   - GET  /api/auth -> Valida token activo y retorna perfil de sesión.
+ *   - POST /api/auth -> Login con pgcrypto (bcrypt), rate limiting anti fuerza
+ *                       bruta (429) y bloqueo 503 si OFFLINE (salvo superadmin_dev).
  * ============================================================================
  */
 
@@ -14,122 +15,200 @@ import {
   parseJsonBody,
   signToken,
   verifyToken,
-  getBearerToken,
-  ensureSystemOnline
+  extractBearerToken,
+  getSystemControl,
+  getClientIp
 } from "./_db.js";
 
-function makeRequestId() {
-  return crypto.randomBytes(4).toString("hex").toUpperCase();
+// Rate limiting en memoria (instancia serverless activa)
+const WINDOW_MS = 15 * 60 * 1000; // 15 minutos
+const MAX_ATTEMPTS_PER_ACCOUNT = 5;
+const MAX_ATTEMPTS_PER_IP = 15;
+const rateLimitStore = new Map();
+
+function pruneRateLimitStore(now) {
+  if (rateLimitStore.size < 300) return;
+  for (const [key, entry] of rateLimitStore.entries()) {
+    if (!entry || now >= entry.resetAt) {
+      rateLimitStore.delete(key);
+    }
+  }
+}
+
+function getRateLimitStatus(key, limit, now) {
+  const entry = rateLimitStore.get(key);
+  if (!entry || now >= entry.resetAt) {
+    return { blocked: false, retryAfterSec: 0 };
+  }
+  if (entry.count >= limit) {
+    return {
+      blocked: true,
+      retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000))
+    };
+  }
+  return { blocked: false, retryAfterSec: 0 };
+}
+
+function recordFailedAttempt(key, now) {
+  const entry = rateLimitStore.get(key);
+  if (!entry || now >= entry.resetAt) {
+    rateLimitStore.set(key, { count: 1, resetAt: now + WINDOW_MS });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearRateLimitKey(key) {
+  rateLimitStore.delete(key);
 }
 
 export default async function handler(req, res) {
-  const requestId = makeRequestId();
+  const requestId = crypto.randomBytes(4).toString("hex").toUpperCase();
 
   try {
-    const sql = getSql();
+    res.setHeader("Cache-Control", "no-store");
+  } catch (_) {}
 
-    // ------------------------------------------------------------------------
-    // GET /api/auth -> Verificar sesión activa (admin.html y control-maestro.html)
-    // ------------------------------------------------------------------------
-    if (req.method === "GET") {
-      const token = getBearerToken(req);
-      const decoded = verifyToken(token);
-      if (!decoded) {
+  // ==========================================================================
+  // GET /api/auth -> VERIFICAR SESIÓN ACTIVA
+  // ==========================================================================
+  if (req.method === "GET") {
+    try {
+      const token = extractBearerToken(req);
+      if (!token) {
         return sendJson(res, 401, {
           authenticated: false,
-          error: "Sesión expirada o inválida."
+          error: "No se recibió token de sesión."
         });
       }
 
-      const rows = await sql`
-        SELECT id, email, rol, activo
-        FROM usuarios
-        WHERE id = ${decoded.id}
-        LIMIT 1
-      `;
-
-      const user = rows[0];
-      if (!user || !user.activo) {
+      const user = verifyToken(token);
+      if (!user) {
         return sendJson(res, 401, {
           authenticated: false,
-          error: "Cuenta inactiva o inexistente."
+          error: "Sesión expirada o token inválido."
         });
       }
 
       return sendJson(res, 200, {
         authenticated: true,
         user: {
-          id: user.id,
           email: user.email,
           rol: user.rol
         }
       });
-    }
-
-    // ------------------------------------------------------------------------
-    // POST /api/auth -> Iniciar sesión con correo y contraseña
-    // ------------------------------------------------------------------------
-    if (req.method === "POST") {
-      const body = parseJsonBody(req);
-      const email = String(body.email || "").trim().toLowerCase();
-      const password = String(body.password || "");
-
-      if (!email || !password) {
-        return sendJson(res, 400, { error: "Ingrese su correo y contraseña." });
-      }
-
-      const rows = await sql`
-        SELECT id, email, rol, activo
-        FROM usuarios
-        WHERE LOWER(email) = ${email}
-          AND password_hash = crypt(${password}, password_hash)
-        LIMIT 1
-      `;
-
-      const user = rows[0];
-      if (!user || !user.activo) {
-        return sendJson(res, 401, {
-          error: "Correo o contraseña incorrectos. Verifique e intente de nuevo."
+    } catch (err) {
+      console.error(`[API AUTH GET][Ref:${requestId}]`, err);
+      if (err?.code === "ENV_MISSING" || err?.code === "ENV_INVALID") {
+        return sendJson(res, 500, {
+          authenticated: false,
+          error: `Error de configuración en Vercel (${err.code}). Ref: ${requestId}`
         });
       }
+      return sendJson(res, 500, {
+        authenticated: false,
+        error: `Error interno al validar la sesión. Ref: ${requestId}`
+      });
+    }
+  }
 
-      // Si la plataforma está APAGADA, solo superadmin_dev puede iniciar sesión
-      if (user.rol !== "superadmin_dev") {
-        const online = await ensureSystemOnline(sql, res);
-        if (!online) return;
-      }
+  // ==========================================================================
+  // POST /api/auth -> INICIO DE SESIÓN CON RATE LIMITING
+  // ==========================================================================
+  if (req.method !== "POST") {
+    return sendJson(res, 405, { error: "Método no permitido." });
+  }
 
-      const token = signToken(user);
+  try {
+    const body = parseJsonBody(req);
+    const email = String(body.email || "").trim().toLowerCase();
+    const password = String(body.password || "");
 
-      return sendJson(res, 200, {
-        token,
-        user: {
-          id: user.id,
-          email: user.email,
-          rol: user.rol
-        }
+    if (!email || !password) {
+      return sendJson(res, 400, { error: "Debe ingresar correo y contraseña." });
+    }
+
+    const now = Date.now();
+    pruneRateLimitStore(now);
+
+    const ip = getClientIp(req);
+    const ipKey = `ip:${ip}`;
+    const acctKey = `acct:${ip}:${email}`;
+
+    const ipCheck = getRateLimitStatus(ipKey, MAX_ATTEMPTS_PER_IP, now);
+    const acctCheck = getRateLimitStatus(acctKey, MAX_ATTEMPTS_PER_ACCOUNT, now);
+
+    if (ipCheck.blocked || acctCheck.blocked) {
+      const retryAfter = Math.max(ipCheck.retryAfterSec, acctCheck.retryAfterSec);
+      const mins = Math.max(1, Math.ceil(retryAfter / 60));
+      try {
+        res.setHeader("Retry-After", String(retryAfter));
+      } catch (_) {}
+      return sendJson(res, 429, {
+        error: `Demasiados intentos fallidos. Intente nuevamente en ${mins} minuto(s).`,
+        retryAfterSec: retryAfter
       });
     }
 
-    return sendJson(res, 405, { error: "Método no permitido." });
-  } catch (err) {
-    const msg = String(err?.message || "Error desconocido");
-    const code = err?.code || null;
+    const sql = getSql();
 
-    console.error(`[API AUTH][${requestId}] Error:`, {
-      message: msg,
-      code
+    // Validación de contraseña en PostgreSQL mediante pgcrypto (bcrypt)
+    const rows = await sql`
+      SELECT
+        email,
+        rol,
+        (password_hash = crypt(${password}, password_hash)) AS password_ok
+      FROM usuarios
+      WHERE LOWER(email) = ${email}
+      LIMIT 1
+    `;
+
+    const userRow = rows[0];
+    if (!userRow || userRow.password_ok !== true) {
+      recordFailedAttempt(ipKey, now);
+      recordFailedAttempt(acctKey, now);
+      return sendJson(res, 401, { error: "Correo o contraseña incorrectos." });
+    }
+
+    // Si la plataforma está OFFLINE, solo superadmin_dev puede iniciar sesión
+    if (userRow.rol !== "superadmin_dev") {
+      const sysCfg = await getSystemControl(sql);
+      if (sysCfg.estado !== "ONLINE") {
+        return sendJson(res, 503, {
+          error:
+            sysCfg.titulo_bloqueo ||
+            "La plataforma se encuentra temporalmente suspendida.",
+          code: sysCfg.codigo_error || "SYS_DEV_LOCK_503",
+          config: sysCfg
+        });
+      }
+    }
+
+    // Inicio exitoso: limpia el contador de fallos de esta cuenta/IP
+    clearRateLimitKey(acctKey);
+
+    const token = signToken({
+      email: userRow.email,
+      rol: userRow.rol
     });
 
-    // Diagnóstico claro cuando falta o es inválida una variable de entorno en Vercel
-    if (msg.startsWith("ENV_MISSING:") || msg.startsWith("ENV_INVALID:")) {
+    return sendJson(res, 200, {
+      ok: true,
+      token,
+      user: {
+        email: userRow.email,
+        rol: userRow.rol
+      }
+    });
+  } catch (err) {
+    console.error(`[API AUTH POST][Ref:${requestId}]`, err);
+    if (err?.code === "ENV_MISSING" || err?.code === "ENV_INVALID") {
       return sendJson(res, 500, {
-        error: `${msg} (Ref: ${requestId})`
+        error: `Error de configuración en Vercel (${err.code}). Ref: ${requestId}`
       });
     }
-
     return sendJson(res, 500, {
-      error: `Error interno al autenticar. Revise los Registros de Vercel (Ref: ${requestId}).`
+      error: `Error interno al autenticar. Verifique Neon y AUTH_SECRET. Ref: ${requestId}`
     });
   }
 }

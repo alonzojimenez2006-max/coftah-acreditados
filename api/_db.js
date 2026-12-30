@@ -1,205 +1,299 @@
 /**
  * ============================================================================
- * COFTAH ACREDITADOS - UTILIDADES DE SERVIDOR Y CONEXIÓN NEON (api/_db.js)
- * Variables de entorno requeridas en Vercel:
- *   - DATABASE_URL : Cadena de conexión de Neon PostgreSQL (Pooled)
- *   - AUTH_SECRET  : Clave secreta larga para firmar tokens de sesión (>= 16 chars)
+ * COFTAH ACREDITADOS - NÚCLEO SERVERLESS Y SEGURIDAD (api/_db.js)
+ * - Limpieza segura de variables de entorno (DATABASE_URL / AUTH_SECRET)
+ * - Conexión Neon PostgreSQL (@neondatabase/serverless)
+ * - Tokens JWT HMAC-SHA256 (12 h) con validación timingSafeEqual
+ * - Caché en memoria (15 s) para sistema_control (Kill Switch)
  * ============================================================================
  */
 
 import crypto from "crypto";
 import { neon } from "@neondatabase/serverless";
 
-const TOKEN_TTL_SECONDS = 60 * 60 * 12; // 12 horas de sesión
+const TOKEN_TTL_SECONDS = 12 * 60 * 60; // 12 horas
+const SYSTEM_CONTROL_CACHE_TTL_MS = 15 * 1000; // 15 segundos
 
-function cleanEnvValue(raw) {
-  if (!raw) return "";
-  let val = String(raw).trim();
-  // Quitar prefijo accidental 'psql ' si se copió completo desde Neon
-  if (val.toLowerCase().startsWith("psql ")) {
-    val = val.slice(5).trim();
+let cachedSqlClient = null;
+let cachedDatabaseUrl = "";
+let systemControlCache = {
+  data: null,
+  expiresAt: 0
+};
+
+const DEFAULT_SYSTEM_CONTROL = {
+  estado: "ONLINE",
+  titulo_bloqueo: "Plataforma Temporalmente Suspendida",
+  mensaje_bloqueo:
+    "El portal de validación de credenciales de COFTAH ACREDITADOS se encuentra temporalmente fuera de línea por mantenimiento administrativo.",
+  codigo_error: "SYS_DEV_LOCK_503",
+  actualizado_en: null
+};
+
+// ============================================================================
+// 1. VARIABLES DE ENTORNO BLINDADAS
+// ============================================================================
+export function cleanEnvValue(raw) {
+  let val = String(raw ?? "").trim();
+  if (!val) return "";
+
+  // Limpia prefijo accidental copiado de Neon: psql 'postgresql://...'
+  if (/^psql\s+/i.test(val)) {
+    val = val.replace(/^psql\s+/i, "").trim();
   }
-  // Quitar comillas simples o dobles alrededor
-  if (
+
+  // Quita comillas simples o dobles envolventes repetidas
+  while (
     (val.startsWith("'") && val.endsWith("'")) ||
     (val.startsWith('"') && val.endsWith('"'))
   ) {
     val = val.slice(1, -1).trim();
   }
-  return val;
+
+  return val.replace(/[\r\n]+/g, "").trim();
 }
 
-export function getSql() {
+function makeEnvError(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+function getValidatedDatabaseUrl() {
   const url = cleanEnvValue(process.env.DATABASE_URL);
   if (!url) {
-    throw new Error("ENV_MISSING: DATABASE_URL no está configurada en Vercel.");
+    throw makeEnvError("ENV_MISSING", "Variable DATABASE_URL no configurada en Vercel.");
   }
-  if (!url.startsWith("postgres://") && !url.startsWith("postgresql://")) {
-    throw new Error("ENV_INVALID: DATABASE_URL debe iniciar con postgresql:// o postgres://.");
+  if (!/^postgres(ql)?:\/\//i.test(url)) {
+    throw makeEnvError(
+      "ENV_INVALID",
+      "DATABASE_URL inválida: debe iniciar con postgresql:// o postgres://."
+    );
   }
-  return neon(url);
+  return url;
 }
 
-function getAuthSecret() {
+function getValidatedAuthSecret() {
   const secret = cleanEnvValue(process.env.AUTH_SECRET);
   if (!secret) {
-    throw new Error("ENV_MISSING: AUTH_SECRET no está configurada en Vercel.");
+    throw makeEnvError("ENV_MISSING", "Variable AUTH_SECRET no configurada en Vercel.");
   }
   if (secret.length < 16) {
-    throw new Error("ENV_INVALID: AUTH_SECRET debe tener al menos 16 caracteres.");
+    throw makeEnvError(
+      "ENV_INVALID",
+      "AUTH_SECRET inválida: debe tener al menos 16 caracteres."
+    );
   }
   return secret;
 }
 
+export function getSql() {
+  const url = getValidatedDatabaseUrl();
+  if (!cachedSqlClient || cachedDatabaseUrl !== url) {
+    cachedSqlClient = neon(url);
+    cachedDatabaseUrl = url;
+  }
+  return cachedSqlClient;
+}
+
 // ============================================================================
-// RESPUESTAS HTTP Y LECTURA SEGURA DEL BODY
+// 2. UTILIDADES HTTP
 // ============================================================================
 export function sendJson(res, statusCode, payload) {
-  res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
-  res.status(statusCode).end(JSON.stringify(payload));
+  try {
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+  } catch (_) {}
+
+  if (typeof res.status === "function" && typeof res.json === "function") {
+    return res.status(statusCode).json(payload);
+  }
+  res.statusCode = statusCode;
+  res.end(JSON.stringify(payload));
+  return res;
 }
 
 export function parseJsonBody(req) {
-  if (!req.body) return {};
-  if (typeof req.body === "object") return req.body;
+  if (!req || req.body === undefined || req.body === null) return {};
+  if (typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+    return req.body;
+  }
+  const raw = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : String(req.body);
+  if (!raw.trim()) return {};
   try {
-    return JSON.parse(req.body);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
   } catch (_) {
     return {};
   }
 }
 
+export function getClientIp(req) {
+  const xff = req?.headers?.["x-forwarded-for"] || req?.headers?.["X-Forwarded-For"];
+  if (xff) {
+    const first = String(xff).split(",")[0].trim();
+    if (first) return first;
+  }
+  const realIp = req?.headers?.["x-real-ip"] || req?.headers?.["X-Real-Ip"];
+  if (realIp) return String(realIp).trim();
+  return String(req?.socket?.remoteAddress || "unknown");
+}
+
 // ============================================================================
-// TOKENS DE SESIÓN FIRMADOS CON HMAC-SHA256 (SIN DEPENDENCIAS EXTERNAS)
+// 3. TOKENS HMAC-SHA256 (12 HORAS) Y CONTROL DE ROLES
 // ============================================================================
 function base64UrlEncode(input) {
-  return Buffer.from(input)
-    .toString("base64")
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
+  const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), "utf8");
+  return buf.toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
 }
 
 function base64UrlDecode(str) {
-  const padded = str.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((str.length + 3) % 4);
-  return Buffer.from(padded, "base64").toString("utf8");
+  const padded = String(str).replace(/-/g, "+").replace(/_/g, "/");
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + "=".repeat(padLen), "base64").toString("utf8");
 }
 
-export function signToken(user) {
-  const secret = getAuthSecret();
-  const now = Math.floor(Date.now() / 1000);
+export function signToken(userPayload) {
+  const secret = getValidatedAuthSecret();
+  const nowSec = Math.floor(Date.now() / 1000);
   const header = base64UrlEncode(JSON.stringify({ alg: "HS256", typ: "JWT" }));
   const payload = base64UrlEncode(
     JSON.stringify({
-      sub: user.id,
-      email: user.email,
-      rol: user.rol,
-      iat: now,
-      exp: now + TOKEN_TTL_SECONDS
+      email: String(userPayload.email || "").trim().toLowerCase(),
+      rol: String(userPayload.rol || "admin").trim(),
+      iat: nowSec,
+      exp: nowSec + TOKEN_TTL_SECONDS
     })
   );
-
   const signingInput = `${header}.${payload}`;
-  const signature = crypto
-    .createHmac("sha256", secret)
-    .update(signingInput)
-    .digest("base64")
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-
-  return `${signingInput}.${signature}`;
+  const sig = base64UrlEncode(
+    crypto.createHmac("sha256", secret).update(signingInput).digest()
+  );
+  return `${signingInput}.${sig}`;
 }
 
 export function verifyToken(token) {
+  const secret = getValidatedAuthSecret();
   if (!token || typeof token !== "string") return null;
-  const parts = token.split(".");
+
+  const parts = token.trim().split(".");
   if (parts.length !== 3) return null;
 
-  const [header, payload, signature] = parts;
-  const secret = getAuthSecret();
-  const expectedSig = crypto
-    .createHmac("sha256", secret)
-    .update(`${header}.${payload}`)
-    .digest("base64")
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
+  const [headerB64, payloadB64, sigB64] = parts;
+  const expectedSigB64 = base64UrlEncode(
+    crypto.createHmac("sha256", secret).update(`${headerB64}.${payloadB64}`).digest()
+  );
 
-  const sigBuf = Buffer.from(signature);
-  const expBuf = Buffer.from(expectedSig);
+  const sigBuf = Buffer.from(sigB64, "utf8");
+  const expBuf = Buffer.from(expectedSigB64, "utf8");
   if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
     return null;
   }
 
   try {
-    const decoded = JSON.parse(base64UrlDecode(payload));
-    const now = Math.floor(Date.now() / 1000);
-    if (!decoded.exp || decoded.exp < now) {
-      return null;
-    }
-    return {
-      id: decoded.sub,
-      email: decoded.email,
-      rol: decoded.rol
-    };
+    const decoded = JSON.parse(base64UrlDecode(payloadB64));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!decoded || typeof decoded !== "object") return null;
+    if (!decoded.exp || decoded.exp < nowSec) return null;
+    if (!decoded.email || !decoded.rol) return null;
+    return decoded;
   } catch (_) {
     return null;
   }
 }
 
-export function getBearerToken(req) {
-  const authHeader = req.headers?.authorization || req.headers?.Authorization || "";
-  if (!authHeader.startsWith("Bearer ")) return "";
-  return authHeader.slice(7).trim();
+export function extractBearerToken(req) {
+  const authHeader =
+    req?.headers?.authorization || req?.headers?.Authorization || "";
+  const match = String(authHeader).match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : "";
 }
 
 export function requireAuth(req, res, allowedRoles = []) {
-  const token = getBearerToken(req);
-  const user = verifyToken(token);
-  if (!user) {
-    sendJson(res, 401, { error: "Sesión no válida o expirada. Inicie sesión nuevamente." });
+  const token = extractBearerToken(req);
+  if (!token) {
+    sendJson(res, 401, { error: "Autenticación requerida. Inicie sesión nuevamente." });
     return null;
   }
 
-  if (allowedRoles.length > 0 && !allowedRoles.includes(user.rol)) {
-    sendJson(res, 403, { error: "No posee los permisos requeridos para esta operación." });
+  let user = null;
+  try {
+    user = verifyToken(token);
+  } catch (err) {
+    if (err?.code === "ENV_MISSING" || err?.code === "ENV_INVALID") {
+      sendJson(res, 500, { error: `Error de configuración del servidor (${err.code}).` });
+      return null;
+    }
+    sendJson(res, 500, { error: "Error interno validando el token de sesión." });
     return null;
+  }
+
+  if (!user) {
+    sendJson(res, 401, { error: "Sesión expirada o token inválido." });
+    return null;
+  }
+
+  if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
+    if (!allowedRoles.includes(user.rol)) {
+      sendJson(res, 403, {
+        error: `Acceso denegado: el rol "${user.rol}" no tiene permisos para esta operación.`
+      });
+      return null;
+    }
   }
 
   return user;
 }
 
 // ============================================================================
-// INTERRUPTOR MAESTRO (KILL SWITCH EN SERVIDOR)
+// 4. CONTROL GLOBAL DEL SISTEMA (KILL SWITCH CON CACHÉ EN MEMORIA DE 15 s)
 // ============================================================================
-const DEFAULT_CONTROL = {
-  estado: "ONLINE",
-  titulo_bloqueo: "Plataforma Temporalmente Suspendida",
-  mensaje_bloqueo:
-    "El portal de validación y emisión de credenciales de COFTAH ACREDITADOS se encuentra temporalmente deshabilitado por mantenimiento o actualización administrativa.",
-  codigo_error: "SYS_DEV_LOCK_503",
-  actualizado_en: new Date().toISOString()
-};
+export function invalidateSystemControlCache() {
+  systemControlCache = { data: null, expiresAt: 0 };
+}
 
-export async function getSystemControl(sql) {
+export function primeSystemControlCache(cfg) {
+  if (!cfg || typeof cfg !== "object") return;
+  const normalized = {
+    estado: String(cfg.estado || "ONLINE").toUpperCase() === "OFFLINE" ? "OFFLINE" : "ONLINE",
+    titulo_bloqueo: String(cfg.titulo_bloqueo || DEFAULT_SYSTEM_CONTROL.titulo_bloqueo),
+    mensaje_bloqueo: String(cfg.mensaje_bloqueo ?? DEFAULT_SYSTEM_CONTROL.mensaje_bloqueo),
+    codigo_error: String(cfg.codigo_error || DEFAULT_SYSTEM_CONTROL.codigo_error),
+    actualizado_en: cfg.actualizado_en || new Date().toISOString()
+  };
+  systemControlCache = {
+    data: normalized,
+    expiresAt: Date.now() + SYSTEM_CONTROL_CACHE_TTL_MS
+  };
+  return normalized;
+}
+
+export async function getSystemControl(sql, options = {}) {
+  const forceRefresh = Boolean(options && options.forceRefresh);
+  const now = Date.now();
+
+  if (!forceRefresh && systemControlCache.data && now < systemControlCache.expiresAt) {
+    return systemControlCache.data;
+  }
+
   const rows = await sql`
     SELECT estado, titulo_bloqueo, mensaje_bloqueo, codigo_error, actualizado_en
     FROM sistema_control
-    WHERE id = 1
+    ORDER BY id ASC
     LIMIT 1
   `;
-  return rows[0] || DEFAULT_CONTROL;
+
+  const row = rows[0] || DEFAULT_SYSTEM_CONTROL;
+  return primeSystemControlCache(row);
 }
 
 export async function ensureSystemOnline(sql, res) {
-  const config = await getSystemControl(sql);
-  const isOnline = String(config.estado || "ONLINE").toUpperCase() === "ONLINE";
-  if (!isOnline) {
+  const cfg = await getSystemControl(sql);
+  if (cfg.estado !== "ONLINE") {
     sendJson(res, 503, {
-      error: "Sistema fuera de línea.",
-      config
+      error: cfg.titulo_bloqueo || "Sistema temporalmente fuera de línea.",
+      code: cfg.codigo_error || "SYS_DEV_LOCK_503",
+      config: cfg
     });
     return false;
   }
@@ -207,33 +301,42 @@ export async function ensureSystemOnline(sql, res) {
 }
 
 // ============================================================================
-// UTILIDADES DE PARTICIPANTES Y CÉDULAS EN SERVIDOR
+// 5. NORMALIZACIÓN DE CÉDULA Y HASH DE EXPEDIENTE
 // ============================================================================
 export function normalizeCedula(raw) {
-  if (!raw) return "";
-  let cleaned = String(raw).trim().toUpperCase().replace(/[\s.]+/g, "");
-  if (/^\d+$/.test(cleaned)) {
-    cleaned = `V-${cleaned}`;
-  } else if (/^[VEJP]\d+$/.test(cleaned)) {
-    cleaned = `${cleaned.charAt(0)}-${cleaned.slice(1)}`;
+  const clean = String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, "")
+    .replace(/\./g, "");
+
+  if (!clean) return "";
+
+  const prefixed = clean.match(/^([VEJP])[-_]?(\d+)$/);
+  if (prefixed) {
+    return `${prefixed[1]}-${prefixed[2]}`;
   }
-  return cleaned;
+
+  if (/^\d+$/.test(clean)) {
+    return `V-${clean}`;
+  }
+
+  return clean.slice(0, 30);
 }
 
-export function generateParticipantHash(nombre) {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const bytes = crypto.randomBytes(8);
-  let randomPart = "";
-  for (let i = 0; i < bytes.length; i++) {
-    randomPart += chars[bytes[i] % chars.length];
-  }
-  const initials =
-    String(nombre || "XX")
-      .trim()
-      .split(/\s+/)
-      .map((w) => w.charAt(0).toUpperCase())
-      .join("")
-      .replace(/[^A-Z]/g, "")
-      .substring(0, 2) || "CF";
-  return `COF-${randomPart}-${initials}`;
+export function generateParticipantHash(nombreCompleto = "") {
+  const initials = String(nombreCompleto || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0].toUpperCase())
+    .join("") || "CF";
+
+  const year = new Date().getFullYear();
+  const rand = crypto.randomBytes(4).toString("hex").toUpperCase();
+  return `COF-${year}-${rand}-${initials}`;
 }
